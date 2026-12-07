@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Bootstrap coldberth — clone or refresh, then run coldberth install.
+# Bootstrap billet — clone or refresh, then run billet install.
 set -euo pipefail
 
-REPO="${COLDBERTH_REPO:-https://github.com/DataKnifeAI/coldberth.git}"
-DIR="${COLDBERTH_DIR:-$HOME/.local/share/coldberth/src}"
+REPO="${BILLET_REPO:-https://github.com/DataKnifeAI/billet.git}"
+DIR="${BILLET_DIR:-$HOME/.local/share/billet/src}"
 
 if [[ -d "$DIR/.git" ]]; then
   git -C "$DIR" pull --ff-only
@@ -12,4 +12,4 @@ else
   git clone "$REPO" "$DIR"
 fi
 
-exec "$DIR/bin/coldberth" update
+exec "$DIR/bin/billet" update
