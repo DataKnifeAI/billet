@@ -1,32 +1,32 @@
 #!/usr/bin/env bash
-# Coldberth — Hermes Agent + vLLM local stack (a cold dock berth for local inference).
+# Billet — Hermes Agent + vLLM local stack (local inference stock for the Tang fleet).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-DATA="${COLDBERTH_DATA:-$HOME/.local/share/coldberth}"
-VENV="${COLDBERTH_VENV:-$DATA/.venv}"
-PORT="${COLDBERTH_PORT:-8000}"
-MODEL="${COLDBERTH_MODEL:-solidrust/Hermes-3-Llama-3.1-8B-AWQ}"
-SERVED_NAME="${COLDBERTH_SERVED_NAME:-hermes3:8b}"
-MAX_LEN="${COLDBERTH_MAX_MODEL_LEN:-65536}"
-GPU_UTIL="${COLDBERTH_GPU_UTIL:-0.75}"
-KV_CACHE_DTYPE="${COLDBERTH_KV_CACHE_DTYPE:-fp8}"
-PROVIDER_NAME="${COLDBERTH_PROVIDER:-coldberth}"
+DATA="${BILLET_DATA:-$HOME/.local/share/billet}"
+VENV="${BILLET_VENV:-$DATA/.venv}"
+PORT="${BILLET_PORT:-8000}"
+MODEL="${BILLET_MODEL:-solidrust/Hermes-3-Llama-3.1-8B-AWQ}"
+SERVED_NAME="${BILLET_SERVED_NAME:-hermes3:8b}"
+MAX_LEN="${BILLET_MAX_MODEL_LEN:-65536}"
+GPU_UTIL="${BILLET_GPU_UTIL:-0.75}"
+KV_CACHE_DTYPE="${BILLET_KV_CACHE_DTYPE:-fp8}"
+PROVIDER_NAME="${BILLET_PROVIDER:-billet}"
 HERMES_CONFIG="${HERMES_CONFIG:-$HOME/.hermes/config.yaml}"
-LOG_FILE="${COLDBERTH_LOG:-$DATA/vllm.log}"
-PID_FILE="${COLDBERTH_PID_FILE:-$DATA/vllm.pid}"
-PYTHON="${COLDBERTH_PYTHON:-3.14}"
+LOG_FILE="${BILLET_LOG:-$DATA/vllm.log}"
+PID_FILE="${BILLET_PID_FILE:-$DATA/vllm.pid}"
+PYTHON="${BILLET_PYTHON:-3.14}"
 
 usage() {
   cat <<EOF
-Coldberth — local Hermes Agent + vLLM (cold dock berth for local inference)
+Billet — local Hermes Agent + vLLM (local inference stock for the Tang fleet)
 
-Usage: coldberth <command>
+Usage: billet <command>
 
 Commands:
   deps        Check OS packages for GPU inference (curl, git, NVIDIA driver)
   install     Install uv venv + vLLM, link this CLI to ~/.local/bin
-  update      git pull coldberth + upgrade vLLM + refresh CLI link
+  update      git pull billet + upgrade vLLM + refresh CLI link
   start       Run vLLM (foreground by default; -b/--background to detach)
   stop        Stop vLLM — free GPU VRAM for games / other tasks
   pause       Alias for stop
@@ -40,20 +40,20 @@ Commands:
   help        Show this help
 
 Environment:
-  COLDBERTH_DIR     Git checkout for update (default: ~/.local/share/coldberth/src)
-  COLDBERTH_PYTHON   Python for vLLM venv (default: 3.14)
-  COLDBERTH_DATA, COLDBERTH_VENV, COLDBERTH_PORT, COLDBERTH_MODEL
-  COLDBERTH_GPU_UTIL, COLDBERTH_MAX_MODEL_LEN, COLDBERTH_PROVIDER
-  COLDBERTH_LOG, COLDBERTH_PID_FILE
-  COLDBERTH_FIREWALL=allow|skip  (non-interactive firewall prompt on start --lan)
-  COLDBERTH_UPDATE_CHECK=skip    (disable update-available notice on start)
-  COLDBERTH_UPDATE_CHECK_INTERVAL  Seconds between git fetches (default: 21600)
-  COLDBERTH_DEPS=allow|skip      (non-interactive deps prompt on install)
+  BILLET_DIR     Git checkout for update (default: ~/.local/share/billet/src)
+  BILLET_PYTHON   Python for vLLM venv (default: 3.14)
+  BILLET_DATA, BILLET_VENV, BILLET_PORT, BILLET_MODEL
+  BILLET_GPU_UTIL, BILLET_MAX_MODEL_LEN, BILLET_PROVIDER
+  BILLET_LOG, BILLET_PID_FILE
+  BILLET_FIREWALL=allow|skip  (non-interactive firewall prompt on start --lan)
+  BILLET_UPDATE_CHECK=skip    (disable update-available notice on start)
+  BILLET_UPDATE_CHECK_INTERVAL  Seconds between git fetches (default: 21600)
+  BILLET_DEPS=allow|skip      (non-interactive deps prompt on install)
 
   vLLM binds 127.0.0.1 by default; use "start --lan" to expose on the LAN (no API auth)
 
-Docs: https://dataknifeai.github.io/coldberth/
-Repo: https://github.com/DataKnifeAI/coldberth
+Docs: https://dataknifeai.github.io/billet/
+Repo: https://github.com/DataKnifeAI/billet
 EOF
 }
 
@@ -217,7 +217,7 @@ deps_nvidia_manual_hint() {
     dnf|yum) echo "Try: enable RPM Fusion, then sudo ${backend} install akmod-nvidia" ;;
     zypper) echo "Try: sudo zypper install nvidia-computeG06 nvidia-glG06" ;;
     pacman) echo "Try: sudo pacman -S nvidia-open-dkms nvidia-utils" ;;
-    *) echo "Install the NVIDIA proprietary driver, then re-run: coldberth deps" ;;
+    *) echo "Install the NVIDIA proprietary driver, then re-run: billet deps" ;;
   esac
 }
 
@@ -306,7 +306,7 @@ deps_status() {
 
 deps_usage() {
   cat <<EOF
-Usage: coldberth deps [--check|--install]
+Usage: billet deps [--check|--install]
 
   Check OS packages needed for NVIDIA GPU inference.
 
@@ -319,7 +319,7 @@ Usage: coldberth deps [--check|--install]
   --install  Install missing packages without prompting (requires sudo)
 
   install runs this check and prompts automatically.
-  COLDBERTH_DEPS=allow|skip  non-interactive install behavior
+  BILLET_DEPS=allow|skip  non-interactive install behavior
 EOF
 }
 
@@ -349,13 +349,13 @@ maybe_ensure_os_deps() {
     install)
       ;;
     *)
-      if [[ "${COLDBERTH_DEPS:-}" == skip ]]; then
-        echo "Required dependencies missing (COLDBERTH_DEPS=skip)."
+      if [[ "${BILLET_DEPS:-}" == skip ]]; then
+        echo "Required dependencies missing (BILLET_DEPS=skip)."
         return 1
       fi
-      if [[ "${COLDBERTH_DEPS:-}" != allow ]]; then
+      if [[ "${BILLET_DEPS:-}" != allow ]]; then
         if [[ ! -t 0 ]]; then
-          echo "Required dependencies missing — run: coldberth deps --install"
+          echo "Required dependencies missing — run: billet deps --install"
           return 1
         fi
       fi
@@ -366,12 +366,12 @@ maybe_ensure_os_deps() {
   [[ "$DEPS_MISSING_TOOLS" -eq 1 ]] && do_tools=1
   [[ "$DEPS_MISSING_NVIDIA" -eq 1 ]] && do_nvidia=1
 
-  if [[ "$mode" == prompt && "${COLDBERTH_DEPS:-}" != allow ]]; then
+  if [[ "$mode" == prompt && "${BILLET_DEPS:-}" != allow ]]; then
     if [[ "$do_tools" -eq 1 || "$do_nvidia" -eq 1 ]]; then
       local ans
       read -r -p "Install missing required OS packages? [Y/n]: " ans
       case "${ans,,}" in
-        n|no) echo "Skipped. Fix manually: coldberth deps"; return 1 ;;
+        n|no) echo "Skipped. Fix manually: billet deps"; return 1 ;;
       esac
     fi
     if [[ "$DEPS_MISSING_CUDA" -eq 1 ]]; then
@@ -381,7 +381,7 @@ maybe_ensure_os_deps() {
         y|yes) do_cuda=1 ;;
       esac
     fi
-  elif [[ "$mode" == install || "${COLDBERTH_DEPS:-}" == allow ]]; then
+  elif [[ "$mode" == install || "${BILLET_DEPS:-}" == allow ]]; then
     :
   fi
 
@@ -397,7 +397,7 @@ maybe_ensure_os_deps() {
     echo ""
     echo "NOTE: NVIDIA driver install may require a reboot before nvidia-smi works."
     if ! nvidia_smi_ok; then
-      echo "Reboot, then run: coldberth deps && coldberth install"
+      echo "Reboot, then run: billet deps && billet install"
       return 1
     fi
   fi
@@ -446,16 +446,16 @@ ensure_uv() {
 link_cli() {
   local root="${1:-$ROOT}"
   mkdir -p "$HOME/.local/bin"
-  ln -sf "$root/bin/coldberth" "$HOME/.local/bin/coldberth"
-  echo "Linked: $HOME/.local/bin/coldberth -> $root/bin/coldberth"
+  ln -sf "$root/bin/billet" "$HOME/.local/bin/billet"
+  echo "Linked: $HOME/.local/bin/billet -> $root/bin/billet"
 }
 
-coldberth_src_dir() {
-  if [[ -n "${COLDBERTH_DIR:-}" ]] && [[ -d "${COLDBERTH_DIR}/.git" ]]; then
-    echo "$(cd "${COLDBERTH_DIR}" && pwd)"
+billet_src_dir() {
+  if [[ -n "${BILLET_DIR:-}" ]] && [[ -d "${BILLET_DIR}/.git" ]]; then
+    echo "$(cd "${BILLET_DIR}" && pwd)"
     return 0
   fi
-  local default="$HOME/.local/share/coldberth/src"
+  local default="$HOME/.local/share/billet/src"
   if [[ -d "$default/.git" ]]; then
     echo "$default"
     return 0
@@ -496,12 +496,12 @@ upgrade_vllm_venv() {
 
 update_usage() {
   cat <<EOF
-Usage: coldberth update
+Usage: billet update
 
-  Pull latest coldberth from git, refresh ~/.local/bin/coldberth, upgrade vLLM in the venv.
+  Pull latest billet from git, refresh ~/.local/bin/billet, upgrade vLLM in the venv.
 
   Source checkout (first match):
-    \$COLDBERTH_DIR, ~/.local/share/coldberth/src, or this repo if run from a git clone.
+    \$BILLET_DIR, ~/.local/share/billet/src, or this repo if run from a git clone.
 
   Bootstrap (clone + update): curl -fsSL .../install.sh | bash
 EOF
@@ -516,15 +516,15 @@ cmd_update_venv() {
     rev="$(git -C "$src" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   fi
   echo ""
-  echo "Updated coldberth @ ${rev}"
+  echo "Updated billet @ ${rev}"
   if vllm_ready; then
-    echo "vLLM is still running on the old build — restart: coldberth stop && coldberth start -b"
+    echo "vLLM is still running on the old build — restart: billet stop && billet start -b"
   else
-    echo "Next: coldberth start -b"
+    echo "Next: billet start -b"
   fi
 }
 
-coldberth_upstream_ref() {
+billet_upstream_ref() {
   local src="$1"
   local branch upstream
   branch="$(git -C "$src" rev-parse --abbrev-ref HEAD 2>/dev/null)" || return 1
@@ -533,10 +533,10 @@ coldberth_upstream_ref() {
   echo "$upstream"
 }
 
-coldberth_behind_upstream() {
+billet_behind_upstream() {
   local src="$1"
   local upstream local_rev remote_rev
-  upstream="$(coldberth_upstream_ref "$src")" || return 1
+  upstream="$(billet_upstream_ref "$src")" || return 1
   remote_rev="$(git -C "$src" rev-parse "$upstream" 2>/dev/null)" || return 1
   local_rev="$(git -C "$src" rev-parse HEAD 2>/dev/null)" || return 1
   [[ "$local_rev" == "$remote_rev" ]] && return 1
@@ -544,16 +544,16 @@ coldberth_behind_upstream() {
 }
 
 maybe_notify_update_available() {
-  [[ "${COLDBERTH_UPDATE_CHECK:-}" != skip ]] || return 0
+  [[ "${BILLET_UPDATE_CHECK:-}" != skip ]] || return 0
   local src
-  if ! src="$(coldberth_src_dir)"; then
+  if ! src="$(billet_src_dir)"; then
     return 0
   fi
 
   local stamp_file="$DATA/last-update-check"
   local now interval last_fetch=0
   now="$(date +%s)"
-  interval="${COLDBERTH_UPDATE_CHECK_INTERVAL:-21600}"
+  interval="${BILLET_UPDATE_CHECK_INTERVAL:-21600}"
   [[ -f "$stamp_file" ]] && last_fetch="$(cat "$stamp_file" 2>/dev/null || echo 0)"
 
   if (( now - last_fetch >= interval )); then
@@ -562,28 +562,28 @@ maybe_notify_update_available() {
     fi
   fi
 
-  if ! coldberth_behind_upstream "$src"; then
+  if ! billet_behind_upstream "$src"; then
     return 0
   fi
 
   local upstream local_short remote_short
-  upstream="$(coldberth_upstream_ref "$src")"
+  upstream="$(billet_upstream_ref "$src")"
   local_short="$(git -C "$src" rev-parse --short HEAD 2>/dev/null || echo unknown)"
   remote_short="$(git -C "$src" rev-parse --short "$upstream" 2>/dev/null || echo unknown)"
-  echo "NOTE: coldberth update available (${local_short} -> ${remote_short}). Run: coldberth update"
+  echo "NOTE: billet update available (${local_short} -> ${remote_short}). Run: billet update"
 }
 
 cmd_update() {
   require_linux
   local src
-  if ! src="$(coldberth_src_dir)"; then
-    echo "ERROR: no coldberth git checkout found."
+  if ! src="$(billet_src_dir)"; then
+    echo "ERROR: no billet git checkout found."
     echo "Install first:"
-    echo "  curl -fsSL https://raw.githubusercontent.com/DataKnifeAI/coldberth/main/install.sh | bash"
+    echo "  curl -fsSL https://raw.githubusercontent.com/DataKnifeAI/billet/main/install.sh | bash"
     exit 1
   fi
 
-  echo "== Update coldberth =="
+  echo "== Update billet =="
   echo "source: $src"
   if vllm_ready; then
     echo "note:  vLLM is running — plan to restart after update"
@@ -593,7 +593,7 @@ cmd_update() {
   git -C "$src" pull --ff-only
   date +%s >"$DATA/last-update-check"
   echo ""
-  exec "$src/bin/coldberth" _update_venv "$src"
+  exec "$src/bin/billet" _update_venv "$src"
 }
 
 cmd_install() {
@@ -601,8 +601,8 @@ cmd_install() {
   maybe_ensure_os_deps prompt || {
     echo ""
     echo "ERROR: required OS dependencies missing."
-    echo "  coldberth deps"
-    echo "  coldberth deps --install"
+    echo "  billet deps"
+    echo "  billet deps --install"
     exit 1
   }
   echo ""
@@ -614,7 +614,7 @@ cmd_install() {
   if [[ -d /opt/cuda/bin ]] && ! grep -q 'CUDA_HOME=/opt/cuda' "$HOME/.bashrc" 2>/dev/null; then
     cat >> "$HOME/.bashrc" <<'EOF'
 
-# coldberth: CUDA toolkit for FlashInfer JIT (optional)
+# billet: CUDA toolkit for FlashInfer JIT (optional)
 export CUDA_HOME=/opt/cuda
 export PATH="$CUDA_HOME/bin:$PATH"
 EOF
@@ -622,16 +622,16 @@ EOF
   fi
   echo ""
   echo "Done. Next:"
-  echo "  coldberth recommend  # GPU → model/settings for Hermes Agent"
-  echo "  coldberth doctor"
-  echo "  coldberth start -b   # background (or foreground in another terminal)"
-  echo "  # install Hermes Agent, then coldberth configure or hermes setup"
+  echo "  billet recommend  # GPU → model/settings for Hermes Agent"
+  echo "  billet doctor"
+  echo "  billet start -b   # background (or foreground in another terminal)"
+  echo "  # install Hermes Agent, then billet configure or hermes setup"
   echo "  hermes chat"
 }
 
 require_venv() {
   if [[ ! -x "$VENV/bin/vllm" ]]; then
-    echo "ERROR: vLLM not installed. Run: coldberth install"
+    echo "ERROR: vLLM not installed. Run: billet install"
     exit 1
   fi
 }
@@ -669,21 +669,21 @@ vllm_lan_bound() {
 
 start_usage() {
   cat <<EOF
-Usage: coldberth start [-b|--background] [-l|--lan] [--no-firewall]
+Usage: billet start [-b|--background] [-l|--lan] [--no-firewall]
 
   (default)   Bind 127.0.0.1 only (local Hermes on this machine)
   -l, --lan   Bind 0.0.0.0 — expose vLLM on the LAN for remote Hermes agents
-  -b, --background   Detach; logs to \$COLDBERTH_LOG (default: $LOG_FILE)
-  --no-firewall   Skip firewall detect/prompt (also: COLDBERTH_FIREWALL=skip)
+  -b, --background   Detach; logs to \$BILLET_LOG (default: $LOG_FILE)
+  --no-firewall   Skip firewall detect/prompt (also: BILLET_FIREWALL=skip)
 
-  Distributed Hermes: GPU host runs "coldberth start -b --lan"; controller runs
-  "coldberth configure --url http://<gpu-host>:${PORT}/v1"
+  Distributed Hermes: GPU host runs "billet start -b --lan"; controller runs
+  "billet configure --url http://<gpu-host>:${PORT}/v1"
 EOF
 }
 
 configure_usage() {
   cat <<EOF
-Usage: coldberth configure [--url BASE_URL] [--lan]
+Usage: billet configure [--url BASE_URL] [--lan]
 
   (default)   http://127.0.0.1:${PORT}/v1 — Hermes on the same machine as vLLM
   --url URL   Custom OpenAI base URL (remote GPU / Hermes-controlling-Hermes)
@@ -773,9 +773,9 @@ firewall_allow_lan_port() {
   case "$backend" in
     ufw)
       if [[ -n "$subnet" ]]; then
-        sudo ufw allow from "$subnet" to any port "$port" proto tcp comment 'coldberth vLLM'
+        sudo ufw allow from "$subnet" to any port "$port" proto tcp comment 'billet vLLM'
       else
-        sudo ufw allow "${port}/tcp" comment 'coldberth vLLM'
+        sudo ufw allow "${port}/tcp" comment 'billet vLLM'
       fi
       ;;
     firewalld)
@@ -836,17 +836,17 @@ maybe_ensure_firewall_lan() {
       ;;
   esac
 
-  if [[ "${COLDBERTH_FIREWALL:-}" == skip ]]; then
-    echo "Skipped (COLDBERTH_FIREWALL=skip). Run: coldberth firewall --allow"
+  if [[ "${BILLET_FIREWALL:-}" == skip ]]; then
+    echo "Skipped (BILLET_FIREWALL=skip). Run: billet firewall --allow"
     return 1
   fi
-  if [[ "${COLDBERTH_FIREWALL:-}" == allow ]]; then
+  if [[ "${BILLET_FIREWALL:-}" == allow ]]; then
     firewall_allow_lan_port "$backend" "$PORT" "$subnet"
     echo "Firewall updated."
     return 0
   fi
   if [[ ! -t 0 ]]; then
-    echo "Non-interactive shell — run: coldberth firewall --allow"
+    echo "Non-interactive shell — run: billet firewall --allow"
     return 1
   fi
 
@@ -854,7 +854,7 @@ maybe_ensure_firewall_lan() {
   read -r -p "Allow LAN access on port ${PORT}? [Y/n]: " ans
   case "${ans,,}" in
     n|no)
-      echo "Skipped. Remote clients may be unreachable until you run: coldberth firewall --allow"
+      echo "Skipped. Remote clients may be unreachable until you run: billet firewall --allow"
       return 1
       ;;
     *)
@@ -867,7 +867,7 @@ maybe_ensure_firewall_lan() {
 
 firewall_usage() {
   cat <<EOF
-Usage: coldberth firewall [--check|--allow]
+Usage: billet firewall [--check|--allow]
 
   Check whether the host firewall allows remote access to vLLM on port ${PORT}.
   With --lan / distributed Hermes, remote clients need TCP ${PORT} open.
@@ -914,7 +914,7 @@ cmd_start() {
       *) echo "Unknown option: $1"; start_usage; exit 1 ;;
     esac
   done
-  [[ "$skip_firewall" -eq 0 ]] || export COLDBERTH_FIREWALL=skip
+  [[ "$skip_firewall" -eq 0 ]] || export BILLET_FIREWALL=skip
   maybe_notify_update_available || true
 
   if vllm_ready; then
@@ -976,7 +976,7 @@ cmd_start() {
         local lan
         lan="$(vllm_lan_base)"
         [[ -n "$lan" ]] && echo "LAN:   ${lan}"
-        echo "Remote Hermes: coldberth configure --url ${lan:-http://<this-host>:${PORT}/v1}"
+        echo "Remote Hermes: billet configure --url ${lan:-http://<this-host>:${PORT}/v1}"
         firewall_status_line || true
       fi
       return 0
@@ -1026,7 +1026,7 @@ cmd_stop() {
     echo "vLLM not running (port ${PORT} down)"
   fi
   gpu_vram_summary || true
-  echo "Resume inference: coldberth start -b"
+  echo "Resume inference: billet start -b"
 }
 
 cmd_recommend() {
@@ -1034,7 +1034,7 @@ cmd_recommend() {
 import json, os, shutil, subprocess, sys
 
 HERMES_MIN_CTX = 65536
-DATA = os.path.expanduser(os.environ.get("COLDBERTH_DATA", os.path.expanduser("~/.local/share/coldberth")))
+DATA = os.path.expanduser(os.environ.get("BILLET_DATA", os.path.expanduser("~/.local/share/billet")))
 
 def query_gpu():
     if not shutil.which("nvidia-smi"):
@@ -1162,7 +1162,7 @@ def pick_profile(total_mib, free_mib, shared_gpu):
         "tier": "24gb-class",
         "gpu_util": util,
         "feasible": free_mib >= 14000,
-        "summary": "24GB VRAM: ideal for Coldberth defaults (fast uncensored Hermes agent).",
+        "summary": "24GB VRAM: ideal for Billet defaults (fast uncensored Hermes agent).",
         "notes": [
             "Measured ~20GB VRAM at 64k + fp8 KV on RTX 4090.",
         ],
@@ -1176,19 +1176,19 @@ def pick_profile(total_mib, free_mib, shared_gpu):
 
 def shell_exports(profile):
     lines = [
-        f'export COLDBERTH_MODEL="{profile["model"]}"',
-        f'export COLDBERTH_SERVED_NAME="{profile["served_name"]}"',
-        f'export COLDBERTH_MAX_MODEL_LEN={profile["context_length"]}',
-        f'export COLDBERTH_KV_CACHE_DTYPE={profile["kv_cache_dtype"]}',
+        f'export BILLET_MODEL="{profile["model"]}"',
+        f'export BILLET_SERVED_NAME="{profile["served_name"]}"',
+        f'export BILLET_MAX_MODEL_LEN={profile["context_length"]}',
+        f'export BILLET_KV_CACHE_DTYPE={profile["kv_cache_dtype"]}',
     ]
     if profile.get("gpu_util") is not None:
-        lines.append(f'export COLDBERTH_GPU_UTIL={profile["gpu_util"]}')
+        lines.append(f'export BILLET_GPU_UTIL={profile["gpu_util"]}')
     return lines
 
 def write_env_file(profile, path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
-        f.write("# Generated by: coldberth recommend --apply\n")
+        f.write("# Generated by: billet recommend --apply\n")
         for line in shell_exports(profile):
             f.write(line + "\n")
     return path
@@ -1227,8 +1227,8 @@ if shell_only:
 if apply:
     path = write_env_file(profile, os.path.join(DATA, "recommended.env"))
     print(f"Wrote {path}")
-    print("  source ~/.local/share/coldberth/recommended.env")
-    print("  coldberth start -b && coldberth configure && hermes chat")
+    print("  source ~/.local/share/billet/recommended.env")
+    print("  billet start -b && billet configure && hermes chat")
 
 print("== GPU ==")
 print(f"device:     {gpu['name']} (cuda:{gpu['index']})")
@@ -1246,8 +1246,8 @@ print()
 print("== Hermes Agent requirements ==")
 print(f"  context_length >= {HERMES_MIN_CTX} (agent tool loops)")
 print("  model with native tool calling + hermes parser")
-print("  Hermes CLI: install after coldberth start — hermes setup → Full setup → Custom")
-print("              (or: coldberth configure)")
+print("  Hermes CLI: install after billet start — hermes setup → Full setup → Custom")
+print("              (or: billet configure)")
 print()
 
 print("== Recommendation ==")
@@ -1274,19 +1274,19 @@ if profile.get("alt_model"):
 print()
 
 print("== Apply settings ==")
-print("Copy/paste before coldberth start:")
+print("Copy/paste before billet start:")
 print()
 for line in shell_exports(profile):
     print(line)
 print()
 print("Or persist:")
-print("  coldberth recommend --apply")
-print("  source ~/.local/share/coldberth/recommended.env")
+print("  billet recommend --apply")
+print("  source ~/.local/share/billet/recommended.env")
 print()
 print("Then:")
-print("  coldberth install   # if not done")
-print("  coldberth start -b")
-print("  # install Hermes Agent, then coldberth configure or hermes setup")
+print("  billet install   # if not done")
+print("  billet start -b")
+print("  # install Hermes Agent, then billet configure or hermes setup")
 print("  hermes chat")
 
 sys.exit(0 if profile.get("feasible", True) else 2)
@@ -1295,18 +1295,18 @@ PY
 
 recommend_usage() {
   cat <<EOF
-Usage: coldberth recommend [--shell|--json|--apply]
+Usage: billet recommend [--shell|--json|--apply]
 
   Detect GPU VRAM and suggest model/settings for Hermes Agent (64k context).
 
-  --shell   Print export commands only (eval: eval "\$(coldberth recommend --shell)")
+  --shell   Print export commands only (eval: eval "\$(billet recommend --shell)")
   --json    Machine-readable output
-  --apply   Write ~/.local/share/coldberth/recommended.env
+  --apply   Write ~/.local/share/billet/recommended.env
 EOF
 }
 
 cmd_doctor() {
-  echo "== coldberth =="
+  echo "== billet =="
   echo "data:  $DATA"
   echo "venv:  $VENV"
   echo "port:  $PORT"
@@ -1315,7 +1315,7 @@ cmd_doctor() {
   echo ""
   echo "== GPU =="
   require_gpu || true
-  echo "Tip: coldberth recommend — GPU-specific model/settings for Hermes Agent"
+  echo "Tip: billet recommend — GPU-specific model/settings for Hermes Agent"
   echo ""
   echo ""
   echo "== CUDA toolkit =="
@@ -1334,14 +1334,14 @@ cmd_doctor() {
     source "$VENV/bin/activate"
     python -c "import torch; print('torch', torch.__version__, 'cuda', torch.cuda.is_available())"
   else
-    echo "MISSING: run coldberth install"
+    echo "MISSING: run billet install"
   fi
   echo ""
   echo "== Hermes =="
   if command -v hermes &>/dev/null; then
     echo "OK: $(command -v hermes)"
   else
-    echo "hermes CLI not found — install after coldberth start: https://github.com/NousResearch/hermes-agent"
+    echo "hermes CLI not found — install after billet start: https://github.com/NousResearch/hermes-agent"
   fi
   echo ""
   echo "== Endpoint =="
@@ -1355,7 +1355,7 @@ cmd_doctor() {
       firewall_status_line || maybe_ensure_firewall_lan prompt || true
     fi
   else
-    echo "vLLM not running on port ${PORT} (coldberth start)"
+    echo "vLLM not running on port ${PORT} (billet start)"
   fi
   echo ""
   echo "== Firewall =="
@@ -1369,12 +1369,12 @@ cmd_urls() {
     lan="$(vllm_lan_base)"
     if [[ -n "$lan" ]]; then
       echo "lan:   ${lan}"
-      echo "remote hermes: coldberth configure --url ${lan}"
+      echo "remote hermes: billet configure --url ${lan}"
     else
       echo "lan:   bound on 0.0.0.0 (could not detect LAN IP for --url)"
     fi
   else
-    echo "lan:   not exposed (default loopback — use: coldberth start --lan)"
+    echo "lan:   not exposed (default loopback — use: billet start --lan)"
   fi
 }
 
