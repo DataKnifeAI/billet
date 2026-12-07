@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 # Compatibility shim for installs updating from Coldberth → Billet.
-# Old `billet update` / `coldberth update` exec'd bin/coldberth _update_venv.
+# Old updaters exec bin/coldberth _update_venv after pull.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+
+# Map legacy COLDBERTH_* / data dir into BILLET_* when unset.
+export BILLET_PORT="${BILLET_PORT:-${COLDBERTH_PORT:-}}"
+export BILLET_PID_FILE="${BILLET_PID_FILE:-${COLDBERTH_PID_FILE:-}}"
+export BILLET_SERVED_NAME="${BILLET_SERVED_NAME:-${COLDBERTH_SERVED_NAME:-}}"
+if [[ -z "${BILLET_PID_FILE}" && -f "${HOME}/.local/share/coldberth/vllm.pid" ]]; then
+  export BILLET_PID_FILE="${HOME}/.local/share/coldberth/vllm.pid"
+fi
+if [[ -z "${BILLET_DATA_DIR:-}" && -d "${HOME}/.local/share/coldberth" && ! -d "${HOME}/.local/share/billet" ]]; then
+  export BILLET_DATA_DIR="${HOME}/.local/share/coldberth"
+fi
+
 exec "$ROOT/billet" "$@"
