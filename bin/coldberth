@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Compatibility shim for installs updating from Coldberth → Billet.
+# Old `billet update` / `coldberth update` exec'd bin/coldberth _update_venv.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+exec "$ROOT/billet" "$@"
