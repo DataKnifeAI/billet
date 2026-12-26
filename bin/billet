@@ -41,6 +41,7 @@ Commands:
   install     Install uv venv + vLLM + llama-swap, link this CLI
   update      git pull billet + upgrade vLLM + refresh CLI link
   firewall    Check / allow LAN firewall access for remote Hermes (port ${PORT})
+  version     Print the billet version (release tag or VERSION file)
   help        Show this help
 
 Environment:
@@ -1524,6 +1525,19 @@ cmd_status() {
   curl -sf --max-time 5 -H "Authorization: Bearer $(api_key)" "$(router_local_base)/models" | python3 -m json.tool 2>/dev/null
 }
 
+cmd_version() {
+  if [[ -f "$ROOT/VERSION" ]]; then
+    echo "billet $(tr -d '[:space:]' <"$ROOT/VERSION")"
+    return 0
+  fi
+  local desc
+  if desc="$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null)"; then
+    echo "billet ${desc}"
+    return 0
+  fi
+  echo "billet unknown (dev checkout)"
+}
+
 cmd_router() {
   local sub="${1:-config}"
   shift || true
@@ -1588,6 +1602,7 @@ main() {
       esac
       ;;
     status) cmd_status ;;
+    version|--version) cmd_version ;;
     help|-h|--help) usage ;;
     *) echo "Unknown command: $1"; usage; exit 1 ;;
   esac

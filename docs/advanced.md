@@ -285,6 +285,36 @@ billet update
 
 Pulls git, upgrades vLLM, refreshes CLI. `billet start` checks for updates every 6h (configurable via `BILLET_UPDATE_CHECK_INTERVAL`).
 
+### Releases & versioning
+
+- **SemVer from Conventional Commits.** On every push to `main`,
+  `.github/workflows/release.yml` runs `scripts/next_version.py`: since the last
+  `vX.Y.Z` tag, `feat!:` or a `BREAKING CHANGE:` footer bumps **major**,
+  `feat:` bumps **minor**, `fix:` / `perf:` bump **patch**; docs/chore/ci/test/
+  refactor/style/build alone produce no release. No tags yet → first release
+  starts from `0.0.0` (so a breaking change makes `v1.0.0`).
+- **Build.** `scripts/build_release.sh <tag>` stages `bin/`, `lib/`,
+  `models.json`, `install.sh`, `README.md`, `docs/`, `LICENSE` and a `VERSION`
+  file into `billet-<version>/`, smoke-checks the staged copy, and writes
+  `dist/billet-<version>.tar.gz` + `dist/SHA256SUMS`.
+- **Publish.** After shellcheck + unit tests pass, the workflow creates the tag
+  and a GitHub Release (`gh release create --generate-notes`) with the tarball
+  and checksums attached.
+- **Install a pinned release (no git checkout):**
+
+```bash
+curl -fsSLO https://github.com/DataKnifeAI/billet/releases/download/vX.Y.Z/billet-X.Y.Z.tar.gz
+curl -fsSLO https://github.com/DataKnifeAI/billet/releases/download/vX.Y.Z/SHA256SUMS
+sha256sum -c SHA256SUMS
+tar xzf billet-X.Y.Z.tar.gz
+cd billet-X.Y.Z && ./bin/billet install
+billet version   # -> billet vX.Y.Z
+```
+
+Local build: `bash scripts/build_release.sh v1.2.3` (or on an exact tag with no
+argument). `billet version` prints the `VERSION` file when present, otherwise
+`git describe`.
+
 ---
 
 ## Recommended models
