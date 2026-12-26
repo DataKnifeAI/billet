@@ -36,9 +36,11 @@ cp -a "$ROOT/bin" "$ROOT/lib" "$ROOT/install.sh" "$ROOT/models.json" \
 printf '%s\n' "$VERSION" >"$DEST/VERSION"
 find "$DEST" -name '__pycache__' -type d -prune -exec rm -rf {} +
 
-# Smoke the staged copy before packaging it.
+# Smoke the staged copy before packaging it: shell syntax + the model table CLI
+# must exit 0 and print at least one row.
 bash -n "$DEST/bin/billet" "$DEST/install.sh"
-python3 "$DEST/lib/models.py" --table "$DEST/models.json" list --json >/dev/null
+rows="$(python3 "$DEST/lib/models.py" --table "$DEST/models.json" list)"
+[[ -n "$rows" ]] || { echo "ERROR: staged model table is empty" >&2; exit 1; }
 
 mkdir -p "$OUT"
 rm -f "$OUT/${NAME}.tar.gz" "$OUT/SHA256SUMS"

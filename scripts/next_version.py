@@ -25,7 +25,8 @@ HEADER_RE = re.compile(
     r"^(?P<type>[A-Za-z]+)(?:\((?P<scope>[^)]*)\))?(?P<breaking>!)?:\s+(?P<subject>.+)$"
 )
 BREAKING_FOOTER_RE = re.compile(r"^BREAKING[- ]CHANGE:\s*(.+)$", re.MULTILINE)
-NO_RELEASE_TYPES = {"docs", "chore", "ci", "test", "refactor", "style", "build"}
+# Any other type (docs, chore, ci, test, refactor, style, build, non-conventional)
+# is ignored: it neither bumps the version nor blocks a bump from another commit.
 
 EXIT_NO_RELEASE = 3
 
@@ -37,14 +38,24 @@ def _git(cwd: str | None, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def latest_tag(cwd: str | None) -> tuple[str | None, tuple[int, int, int]]:
-    """Newest reachable ``vX.Y.Z`` tag (highest semver) and its tuple."""
-    r = _git(cwd, "tag", "--list", "v*.*.*", "--merged", "HEAD", "--sort=-v:refname")
-    if r.returncode != 0:
-        raise SystemExit(f"git tag failed: {r.stderr.strip()}")
-    for line in r.stdout.splitlines():
-        m = TAG_RE.match(line.strip())
+    """Most recent reachable ``vX.Y.Z`` tag by history (not highest semver)."""
+    candidates: list[str] = []
+    # git describe walks backwards from HEAD, so it returns the tag nearest
+    # in history even when an older commit carries a higher version.
+    r = _git(cwd, "describe", "--tags", "--abbrev=0", "--match", "v*")
+    if r.returncode == 0 and r.stdout.strip():
+        candidates.append(r.stdout.strip())
+    # Fallback when the nearest tag is not strict SemVer: reachable tags ordered
+    # by the tagged COMMIT date (tag-object creatordate can be newer than HEAD).
+    t = _git(cwd, "for-each-ref", "--merged=HEAD", "--sort=-committerdate",
+             "--format=%(refname:short)", "refs/tags/v*")
+    if t.returncode != 0:
+        raise SystemExit(f"git for-each-ref failed: {t.stderr.strip()}")
+    candidates.extend(t.stdout.splitlines())
+    for name in candidates:
+        m = TAG_RE.match(name.strip())
         if m:
-            return line.strip(), (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            return name.strip(), (int(m.group(1)), int(m.group(2)), int(m.group(3)))
     return None, (0, 0, 0)
 
 
@@ -56,27 +67,26 @@ def commits_since(cwd: str | None, tag: str | None) -> list[str]:
     return [c.strip() for c in r.stdout.split("\x1e") if c.strip()]
 
 
+_LEVEL_RANK = {"patch": 1, "minor": 2, "major": 3}
+
+
 def bump_for(messages: list[str]) -> str | None:
-    """Return 'major' | 'minor' | 'patch' | None for conventional-commit bodies."""
+    """Return the highest bump across all messages ('major' > 'minor' > 'patch')."""
     level: str | None = None
     for message in messages:
-        if BREAKING_FOOTER_RE.search(message):
-            return "major"
         first = message.splitlines()[0].strip() if message.splitlines() else ""
         m = HEADER_RE.match(first)
-        if not m:
-            continue
-        ctype = m.group("type").lower()
-        if m.group("breaking"):
-            return "major"
-        if ctype == "feat":
-            if level != "major":
-                level = "minor" if level != "minor" else level
+        ctype = m.group("type").lower() if m else ""
+        if BREAKING_FOOTER_RE.search(message) or (m and m.group("breaking")):
+            candidate = "major"
+        elif ctype == "feat":
+            candidate = "minor"
         elif ctype in ("fix", "perf"):
-            if level is None:
-                level = "patch"
-        elif ctype in NO_RELEASE_TYPES:
+            candidate = "patch"
+        else:
             continue
+        if level is None or _LEVEL_RANK[candidate] > _LEVEL_RANK[level]:
+            level = candidate
     return level
 
 

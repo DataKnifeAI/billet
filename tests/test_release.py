@@ -90,6 +90,42 @@ class NextVersionTests(unittest.TestCase):
         self.commit("feat: two")
         self.assertEqual(self.run_next().stdout.strip(), "1.1.0")
 
+    def test_breaking_is_never_downgraded_by_feat(self):
+        self.commit("feat: init")
+        self.tag("v1.0.0")
+        self.commit("feat!: breaking first")
+        self.commit("feat: minor later")
+        self.assertEqual(self.run_next().stdout.strip(), "2.0.0")
+
+    def test_bump_for_is_order_independent(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("billet_next_version", NEXT_VERSION)
+        mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.bump_for(["feat: x", "feat!: y"]), "major")
+        self.assertEqual(mod.bump_for(["feat!: y", "feat: x"]), "major")
+        self.assertEqual(mod.bump_for(["fix: a", "feat: b"]), "minor")
+        self.assertEqual(mod.bump_for(["feat: b", "fix: a"]), "minor")
+
+    def test_non_semver_nearest_tag_falls_back_to_reachable_semver(self):
+        self.commit("feat: init")
+        self.tag("v1.0.0")
+        self.commit("fix: rc cleanup")
+        self.tag("v1.0.0-rc1")  # nearest tag, not strict SemVer
+        self.commit("fix: after rc")
+        self.assertEqual(self.run_next().stdout.strip(), "1.0.1")
+
+    def test_newest_tag_by_history_not_highest_semver(self):
+        self.commit("feat: init")
+        self.tag("v2.0.0")  # older commit carries a higher semver
+        self.commit("fix: a")
+        self.commit("chore: tag the newer commit")
+        self.tag("v1.3.0")  # newer commit carries a lower semver
+        self.commit("fix: after newer tag")
+        self.assertEqual(self.run_next().stdout.strip(), "1.3.1")
+
     def test_non_conventional_commits_do_not_release(self):
         self.commit("feat: init")
         self.tag("v1.0.0")
