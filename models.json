@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "router": {
+    "port": 18440,
+    "ttl_seconds": 900,
+    "health_timeout_seconds": 300
+  },
+  "tiers": {
+    "quality": "qwen3.8-27b",
+    "balanced": "qwen4-35b-a3b",
+    "speed": "hermes3-8b"
+  },
+  "models": [
+    {
+      "id": "qwen3.8-27b",
+      "engine": "llamacpp",
+      "tier": "quality",
+      "license": "Apache-2.0",
+      "permissive": true,
+      "repo": "unsloth/Qwen3.8-27B-GGUF",
+      "files": ["Qwen3.8-27B-UD-Q4_K_M.gguf"],
+      "mmproj_file": "mmproj-Qwen3.8-27B-BF16.gguf",
+      "ctx": 65536,
+      "max_ctx": 262144,
+      "vram_gb": 19,
+      "notes": "Dense 27B. Best-quality model that stays GPU-resident on a 24 GB card. MTP spec decoding.",
+      "args": [
+        "--flash-attn", "on",
+        "--cache-type-k", "q8_0",
+        "--cache-type-v", "q8_0",
+        "--spec-type", "draft-mtp",
+        "--spec-draft-n-max", "2",
+        "--backend-sampling",
+        "--spec-draft-backend-sampling",
+        "--temperature", "1",
+        "--top-k", "20",
+        "--top-p", "0.95",
+        "--min-p", "0.0",
+        "--load-mode", "dio",
+        "--chat-template-kwargs", "{\"reasoning_effort\":\"medium\"}"
+      ]
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "engine": "llamacpp",
+      "tier": "balanced",
+      "license": "Apache-2.0",
+      "permissive": true,
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "files": [
+        "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+        "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"
+      ],
+      "mmproj_file": "mmproj-Qwen4-35B-A3B-BF16.gguf",
+      "ctx": 65536,
+      "max_ctx": 1048576,
+      "vram_gb": 32,
+      "notes": "MoE 35B total / 3B active, 1M context. Needs >=32 GB VRAM at UD-IQ4_XS (2-part GGUF); use a smaller GGUF build on 24 GB.",
+      "args": [
+        "--flash-attn", "on",
+        "--cache-type-k", "q8_0",
+        "--cache-type-v", "q8_0",
+        "--spec-type", "draft-mtp",
+        "--spec-draft-n-max", "2",
+        "--temperature", "1",
+        "--top-k", "20",
+        "--top-p", "0.95",
+        "--min-p", "0.0"
+      ]
+    },
+    {
+      "id": "qwen4-35b-a3b-fp8",
+      "engine": "vllm",
+      "tier": "balanced",
+      "license": "Apache-2.0",
+      "permissive": true,
+      "repo": "Qwen/Qwen4-35B-A3B-FP8",
+      "ctx": 65536,
+      "max_ctx": 1048576,
+      "vram_gb": 64,
+      "turbo": true,
+      "notes": "Official FP8 checkpoint for vLLM tensor parallel (2x 24 GB or 80 GB-class). Best throughput with concurrent agents.",
+      "tool_parser": "qwen4",
+      "reasoning_parser": "qwen4",
+      "args": ["--trust-remote-code"]
+    },
+    {
+      "id": "hermes3-8b",
+      "engine": "vllm",
+      "tier": "speed",
+      "license": "Llama-3.1-Community",
+      "permissive": false,
+      "license_note": "Llama 3.1 Community License: 700M MAU cap plus acceptable-use and attribution terms. Gated; pass --allow-license to use.",
+      "repo": "solidrust/Hermes-3-Llama-3.1-8B-AWQ",
+      "quantization": "awq",
+      "ctx": 65536,
+      "max_ctx": 131072,
+      "vram_gb": 20,
+      "notes": "Legacy billet default. Kept as an example of a gated (non-permissive) row.",
+      "tool_parser": "hermes",
+      "args": []
+    }
+  ]
+}
