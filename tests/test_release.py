@@ -90,6 +90,15 @@ class NextVersionTests(unittest.TestCase):
         self.commit("feat: two")
         self.assertEqual(self.run_next().stdout.strip(), "1.1.0")
 
+    def test_newest_tag_by_history_not_highest_semver(self):
+        self.commit("feat: init")
+        self.tag("v2.0.0")  # older commit carries a higher semver
+        self.commit("fix: a")
+        self.commit("chore: tag the newer commit")
+        self.tag("v1.3.0")  # newer commit carries a lower semver
+        self.commit("fix: after newer tag")
+        self.assertEqual(self.run_next().stdout.strip(), "1.3.1")
+
     def test_non_conventional_commits_do_not_release(self):
         self.commit("feat: init")
         self.tag("v1.0.0")

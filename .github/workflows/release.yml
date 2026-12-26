@@ -20,6 +20,8 @@ jobs:
   release:
     name: tag + release
     runs-on: ubuntu-latest
+    # workflow_dispatch can be fired from any ref: only main may cut a release.
+    if: github.ref == 'refs/heads/main'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,9 +70,15 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          gh release create "$VERSION" \
-            "dist/billet-${VERSION#v}.tar.gz" dist/SHA256SUMS \
-            --repo "$REPO" \
-            --target "$SHA" \
-            --title "billet $VERSION" \
-            --generate-notes
+          if gh release create "$VERSION" \
+              "dist/billet-${VERSION#v}.tar.gz" dist/SHA256SUMS \
+              --repo "$REPO" \
+              --target "$SHA" \
+              --title "billet $VERSION" \
+              --generate-notes; then
+            exit 0
+          fi
+          echo "ERROR: release create failed for ${VERSION}; cleaning up tag so a retry can recreate it" >&2
+          gh release delete "$VERSION" --repo "$REPO" --yes --cleanup-tag >/dev/null 2>&1 || true
+          gh api -X DELETE "repos/${REPO}/git/refs/tags/${VERSION}" >/dev/null 2>&1 || true
+          exit 1

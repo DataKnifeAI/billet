@@ -25,7 +25,8 @@ HEADER_RE = re.compile(
     r"^(?P<type>[A-Za-z]+)(?:\((?P<scope>[^)]*)\))?(?P<breaking>!)?:\s+(?P<subject>.+)$"
 )
 BREAKING_FOOTER_RE = re.compile(r"^BREAKING[- ]CHANGE:\s*(.+)$", re.MULTILINE)
-NO_RELEASE_TYPES = {"docs", "chore", "ci", "test", "refactor", "style", "build"}
+# Any other type (docs, chore, ci, test, refactor, style, build, non-conventional)
+# is ignored: it neither bumps the version nor blocks a bump from another commit.
 
 EXIT_NO_RELEASE = 3
 
@@ -37,14 +38,22 @@ def _git(cwd: str | None, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def latest_tag(cwd: str | None) -> tuple[str | None, tuple[int, int, int]]:
-    """Newest reachable ``vX.Y.Z`` tag (highest semver) and its tuple."""
-    r = _git(cwd, "tag", "--list", "v*.*.*", "--merged", "HEAD", "--sort=-v:refname")
-    if r.returncode != 0:
-        raise SystemExit(f"git tag failed: {r.stderr.strip()}")
-    for line in r.stdout.splitlines():
-        m = TAG_RE.match(line.strip())
+    """Most recent reachable ``vX.Y.Z`` tag by history (not highest semver)."""
+    candidates: list[str] = []
+    # git describe walks backwards from HEAD, so it returns the tag nearest
+    # in history even when an older commit carries a higher version.
+    r = _git(cwd, "describe", "--tags", "--abbrev=0", "--match", "v*")
+    if r.returncode == 0 and r.stdout.strip():
+        candidates.append(r.stdout.strip())
+    # Fallback when the nearest tag is not strict SemVer: newest by tag date.
+    t = _git(cwd, "tag", "--list", "v*", "--merged", "HEAD", "--sort=-creatordate")
+    if t.returncode != 0:
+        raise SystemExit(f"git tag failed: {t.stderr.strip()}")
+    candidates.extend(t.stdout.splitlines())
+    for name in candidates:
+        m = TAG_RE.match(name.strip())
         if m:
-            return line.strip(), (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            return name.strip(), (int(m.group(1)), int(m.group(2)), int(m.group(3)))
     return None, (0, 0, 0)
 
 
@@ -70,13 +79,10 @@ def bump_for(messages: list[str]) -> str | None:
         if m.group("breaking"):
             return "major"
         if ctype == "feat":
-            if level != "major":
-                level = "minor" if level != "minor" else level
+            level = "minor"
         elif ctype in ("fix", "perf"):
             if level is None:
                 level = "patch"
-        elif ctype in NO_RELEASE_TYPES:
-            continue
     return level
 
 
