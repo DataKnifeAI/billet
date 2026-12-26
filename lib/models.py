@@ -193,7 +193,7 @@ def _q(token: str) -> str:
     return shlex.quote(token)
 
 
-def engine_command(
+def engine_command_argv(
     row: dict,
     *,
     port: str,
@@ -201,9 +201,13 @@ def engine_command(
     vllm: str | None,
     search_dirs: list[str] | None = None,
     gpu_util: str = "0.75",
-) -> str:
+    bind_host: str = "127.0.0.1",
+    api_key: str | None = None,
+) -> list[str]:
+    """Argv for one model row (router mode uses ``port='${PORT}'``)."""
     engine = row.get("engine", "llamacpp")
     args = list(row.get("args") or [])
+    tokens: list[str]
 
     if engine == "llamacpp":
         path, tried = find_gguf(row, search_dirs)
@@ -219,7 +223,7 @@ def engine_command(
             )
         tokens = [
             llama_server,
-            "--host", "127.0.0.1",
+            "--host", bind_host,
             "--port", port,
             "--model", str(path),
             "--jinja",
@@ -231,16 +235,14 @@ def engine_command(
         if mmproj:
             tokens += ["--mmproj", str(mmproj)]
         tokens += args
-        return " ".join(_q(t) for t in tokens)
-
-    if engine == "vllm":
+    elif engine == "vllm":
         if not vllm:
             raise TableError(
                 "vLLM not installed: run `billet install` or set BILLET_VLLM"
             )
         tokens = [
             vllm, "serve", row["repo"],
-            "--host", "127.0.0.1",
+            "--host", bind_host,
             "--port", port,
             "--served-model-name", row["id"],
             "--max-model-len", str(row.get("ctx", 65536)),
@@ -255,11 +257,33 @@ def engine_command(
         if row.get("no_flashinfer_autotune", True):
             tokens += ["--no-enable-flashinfer-autotune"]
         tokens += args
-        return " ".join(_q(t) for t in tokens)
+    else:
+        raise TableError(
+            f"model {row['id']}: engine {engine!r} is not wired into `billet start` yet"
+        )
 
-    raise TableError(
-        f"model {row['id']}: engine {engine!r} is not wired into `billet start` yet"
+    if api_key:
+        tokens += ["--api-key", api_key]
+    return tokens
+
+
+def engine_command(
+    row: dict,
+    *,
+    port: str,
+    llama_server: str | None,
+    vllm: str | None,
+    search_dirs: list[str] | None = None,
+    gpu_util: str = "0.75",
+    bind_host: str = "127.0.0.1",
+    api_key: str | None = None,
+) -> str:
+    argv = engine_command_argv(
+        row, port=port, llama_server=llama_server, vllm=vllm,
+        search_dirs=search_dirs, gpu_util=gpu_util, bind_host=bind_host,
+        api_key=api_key,
     )
+    return " ".join(_q(t) for t in argv)
 
 
 def render_llama_swap(
@@ -345,6 +369,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--vllm", default=None)
     p.add_argument("--search-dir", action="append", default=[])
     p.add_argument("--gpu-util", default="0.75")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--api-key", default=None)
+    p.add_argument("--argv", action="store_true",
+                   help="emit NUL-separated argv instead of a shell-quoted line")
 
     p = sub.add_parser("render-swap", help="write llama-swap config for the selection")
     p.add_argument("--out", required=True)
@@ -387,12 +415,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "cmd":
         row = row_by_id(table, args.model)
-        print(
-            engine_command(
-                row, port=args.port, llama_server=args.llama_server, vllm=args.vllm,
-                search_dirs=args.search_dir, gpu_util=args.gpu_util,
-            )
+        argv = engine_command_argv(
+            row, port=args.port, llama_server=args.llama_server, vllm=args.vllm,
+            search_dirs=args.search_dir, gpu_util=args.gpu_util,
+            bind_host=args.host, api_key=args.api_key,
         )
+        if args.argv:
+            sys.stdout.write("\0".join(argv) + "\0")
+        else:
+            print(" ".join(_q(t) for t in argv))
         return 0
 
     if args.cmd == "render-swap":

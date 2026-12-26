@@ -23,7 +23,7 @@ jobs:
         run: shellcheck -S warning bin/billet install.sh
 
   tests:
-    name: unit tests
+    name: tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,4 +35,12 @@ jobs:
 
   yaml:
     name: yaml
-    uses: DataKnifeAI/sunobe/.github/workflows/yaml.yml@main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install yamllint
+        run: pipx install yamllint
+      - name: yamllint
+        run: |
+          yamllint -d '{extends: default, rules: {line-length: disable, document-start: disable, truthy: disable}}' \
+            .github/workflows/*.yml

@@ -98,6 +98,42 @@ class EngineCommandTests(unittest.TestCase):
         self.assertNotIn("--quantization awq", cmd)
         self.assertNotIn("--tool-call-parser hermes", cmd)
 
+    def test_argv_helper_and_api_key(self):
+        row = models.row_by_id(self.table, "qwen3.8-27b")
+        argv = models.engine_command_argv(
+            row, port="18490", llama_server="/opt/wrap/llama-server",
+            vllm=None, search_dirs=[str(self.dir)], bind_host="0.0.0.0",
+            api_key="sekret",
+        )
+        self.assertEqual(argv[0], "/opt/wrap/llama-server")
+        self.assertIn("--api-key", argv)
+        self.assertEqual(argv[argv.index("--api-key") + 1], "sekret")
+        self.assertEqual(argv[argv.index("--host") + 1], "0.0.0.0")
+        self.assertEqual(argv[argv.index("--port") + 1], "18490")
+        # No api_key -> no --api-key flag (router mode: llama-swap owns auth)
+        argv2 = models.engine_command_argv(
+            row, port="${PORT}", llama_server="/opt/wrap/llama-server",
+            vllm=None, search_dirs=[str(self.dir)],
+        )
+        self.assertNotIn("--api-key", argv2)
+        self.assertEqual(argv2[argv2.index("--port") + 1], "${PORT}")
+
+    def test_cli_cmd_argv_is_nul_separated(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "Qwen3.8-27B-UD-Q4_K_M.gguf").write_bytes(b"x")
+            r = subprocess.run(
+                [sys.executable, str(LIB), "--table", str(ROOT / "models.json"),
+                 "cmd", "qwen3.8-27b", "--argv", "--port", "18490",
+                 "--host", "0.0.0.0", "--api-key", "sekret",
+                 "--llama-server", "/bin/llama-server", "--search-dir", str(td)],
+                capture_output=True, text=True, check=True,
+            )
+            argv = [a for a in r.stdout.split("\0") if a]
+            self.assertEqual(argv[0], "/bin/llama-server")
+            self.assertTrue(any(a.endswith("Qwen3.8-27B-UD-Q4_K_M.gguf") for a in argv))
+            self.assertIn("sekret", argv)
+
     def test_missing_gguf_is_an_error(self):
         row = dict(models.row_by_id(self.table, "qwen3.8-27b"),
                    files=["does-not-exist-xyz.gguf"])

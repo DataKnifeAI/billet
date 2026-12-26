@@ -33,4 +33,4 @@ jobs:
       runner: ${{ vars.SAYAGAKI_RUNNER || 'dkai-nprd' }}
       sayagaki_ref: ${{ vars.SAYAGAKI_REF || 'main' }}
       review_drafts: true
-      wait_for: shellcheck, unit tests, yaml / lint
+      wait_for: shellcheck, tests, yaml

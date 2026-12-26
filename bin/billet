@@ -621,7 +621,7 @@ cmd_install() {
   require_gpu || true
   ensure_uv
   upgrade_vllm_venv
-  install_llama_swap || true
+  install_llama_swap
   link_cli
   if [[ -d /opt/cuda/bin ]] && ! grep -q 'CUDA_HOME=/opt/cuda' "$HOME/.bashrc" 2>/dev/null; then
     cat >> "$HOME/.bashrc" <<'EOF'
@@ -705,11 +705,13 @@ Usage: billet start [-b|--background] [-l|--lan] [--no-firewall]
   -b, --background   Detach; logs to \$BILLET_LOG (default: $LOG_FILE)
   --model ID  Serve only these model ids (comma-separated, repeatable)
   --tier T    Serve the model(s) for tier T instead (see: billet models)
-  --direct    Skip the router: run one engine directly on :${PORT}
+  --direct    Skip the router: run one engine directly on :${PORT} (still uses the API key)
   --allow-license  Allow non-permissive rows (e.g. Llama 3.1 Community)
   --force     Start even when another GPU process or Hermes runtime is present
   --no-firewall   Skip firewall detect/prompt (also: BILLET_FIREWALL=skip)
 
+  BILLET_MODEL_ID / BILLET_TIER (from recommended.env) select the model when
+  no --model / --tier flag is given.
   Distributed Hermes: GPU host runs "billet start -b --lan"; controller runs
   "billet configure --url http://<gpu-host>:${PORT}/v1"
 EOF
@@ -992,24 +994,33 @@ install_llama_swap() {
   case "$(uname -m)" in
     x86_64|amd64) arch=amd64 ;;
     aarch64|arm64) arch=arm64 ;;
-    *) echo "WARN: llama-swap: unsupported arch $(uname -m)"; return 1 ;;
+    *) echo "ERROR: llama-swap: unsupported arch $(uname -m)" >&2; return 1 ;;
   esac
   local asset="llama-swap_${SWAP_VERSION}_linux_${arch}.tar.gz"
-  local url="https://github.com/mostlygeek/llama-swap/releases/download/v${SWAP_VERSION}/${asset}"
+  local base="https://github.com/mostlygeek/llama-swap/releases/download/v${SWAP_VERSION}"
+  local url="${base}/${asset}"
+  local sums_url="${base}/llama-swap_${SWAP_VERSION}_checksums.txt"
   local tmp
   tmp="$(mktemp -d)"
   echo "Downloading llama-swap v${SWAP_VERSION} (${arch})..."
-  if ! curl -fsSL "$url" -o "$tmp/$asset"; then
-    echo "WARN: llama-swap download failed ($url) — router mode unavailable until installed"
+  if ! curl -fsSL "$url" -o "$tmp/$asset" || ! curl -fsSL "$sums_url" -o "$tmp/checksums.txt"; then
+    echo "ERROR: llama-swap download failed ($url)" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  # Release-published SHA-256 must match before the binary is unpacked.
+  if ! (cd "$tmp" && grep -E "^[0-9a-f]{64}  ${asset}\$" checksums.txt >"sums.txt" \
+        && sha256sum -c --status sums.txt); then
+    echo "ERROR: llama-swap checksum verification failed for $asset" >&2
     rm -rf "$tmp"
     return 1
   fi
   if tar -xzf "$tmp/$asset" -C "$tmp" && [[ -f "$tmp/llama-swap" ]]; then
     mkdir -p "$(dirname "$ROUTER_BIN")"
     install -m 0755 "$tmp/llama-swap" "$ROUTER_BIN"
-    echo "Installed $ROUTER_BIN"
+    echo "Installed $ROUTER_BIN (sha256 verified)"
   else
-    echo "WARN: llama-swap archive did not contain a llama-swap binary"
+    echo "ERROR: llama-swap archive did not contain a llama-swap binary" >&2
     rm -rf "$tmp"
     return 1
   fi
@@ -1067,15 +1078,45 @@ cmd_start() {
   [[ "$skip_firewall" -eq 0 ]] || export BILLET_FIREWALL=skip
   maybe_notify_update_available || true
 
+  # recommended.env exports these; pass them through when no flag was given.
+  if [[ -z "$model_sel" && -z "$tier_sel" ]]; then
+    if [[ -n "${BILLET_MODEL_ID:-}" ]]; then
+      model_sel="$BILLET_MODEL_ID"
+    elif [[ -n "${BILLET_TIER:-}" ]]; then
+      tier_sel="$BILLET_TIER"
+    fi
+  fi
+
+  ensure_api_key
+  if [[ "$direct" -eq 0 ]]; then
+    ensure_router_bin || return 1
+  fi
+
+  # Already serving on this port? Report and return before any GPU checks —
+  # the running server itself is what holds the VRAM.
+  if router_ready; then
+    if [[ "$direct" -eq 1 ]]; then
+      echo "Engine already answering on $(router_local_base)"
+    else
+      echo "Router already running on $(router_local_base)"
+      [[ -f "$PID_FILE" ]] && echo "pid: $(cat "$PID_FILE")"
+      cmd_urls 2>/dev/null || true
+    fi
+    if [[ "$bind_host" == "0.0.0.0" ]] || router_lan_bound; then
+      maybe_ensure_firewall_lan prompt || true
+    fi
+    return 0
+  fi
+
   local -a sel_args=() fit_args=()
   [[ -n "$model_sel" ]] && sel_args+=(--models "$model_sel")
   [[ -n "$tier_sel" ]] && sel_args+=(--tier "$tier_sel")
   [[ "$allow_license" -eq 1 ]] && sel_args+=(--allow-license)
   if [[ -z "$model_sel" ]] && command -v nvidia-smi &>/dev/null; then
-    local total_mib
-    total_mib="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d '[:space:]')"
-    if [[ -n "$total_mib" ]]; then
-      fit_args+=(--fits-gb "$(python3 -c "print(f'{$total_mib / 1024:.2f}')")")
+    local free_mib
+    free_mib="$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d '[:space:]')"
+    if [[ -n "$free_mib" ]]; then
+      fit_args+=(--fits-gb "$(python3 -c "print(f'{$free_mib / 1024:.2f}')")")
     fi
   fi
 
@@ -1094,9 +1135,10 @@ cmd_start() {
     echo "WARN: --force set; continuing with GPU contention."
   fi
 
-  local llama_server="" vllm_bin=""
+  local llama_server="" vllm_bin="" key
   llama_server="$(find_llama_server || true)"
   vllm_bin="$(find_vllm_bin || true)"
+  key="$(api_key)"
   local -a eng_args=() search_args=()
   [[ -n "$llama_server" ]] && eng_args+=(--llama-server "$llama_server")
   [[ -n "$vllm_bin" ]] && eng_args+=(--vllm "$vllm_bin")
@@ -1106,12 +1148,21 @@ cmd_start() {
   # ── direct mode: one engine on :PORT, no router ────────────────────────
   if [[ "$direct" -eq 1 ]]; then
     local id="${ids%%,*}"
-    local cmd
-    if ! cmd="$(models_cli cmd "$id" --port "$PORT" "${eng_args[@]}" "${search_args[@]}" --gpu-util "$GPU_UTIL")"; then
+    local -a cmdv=()
+    local tmpv
+    tmpv="$(mktemp)"
+    if ! models_cli cmd "$id" --argv --port "$PORT" --host "$bind_host" --api-key "$key" \
+        "${eng_args[@]}" "${search_args[@]}" --gpu-util "$GPU_UTIL" >"$tmpv"; then
+      rm -f "$tmpv"
       return 1
     fi
+    mapfile -d '' -t cmdv <"$tmpv"
+    rm -f "$tmpv"
+    [[ ${#cmdv[@]} -gt 0 ]] || { echo "ERROR: could not build engine command for $id"; return 1; }
+
     echo "Starting engine directly on ${bind_host}:${PORT} (model=${id})"
     echo "Local API: $(router_local_base)"
+    echo "API key:   $API_KEY_FILE (required)"
     if [[ "$bind_host" == "0.0.0.0" ]]; then
       print_lan_warning
       maybe_ensure_firewall_lan prompt || true
@@ -1120,10 +1171,10 @@ cmd_start() {
     export PATH="$VENV/bin:$PATH"
     vllm_env
     if [[ "$background" -eq 0 ]]; then
-      eval "exec $cmd"
+      exec setsid "${cmdv[@]}"
     fi
     mkdir -p "$DATA"
-    nohup bash -c "$cmd" >>"$LOG_FILE" 2>&1 &
+    nohup setsid "${cmdv[@]}" >>"$LOG_FILE" 2>&1 &
     local pid=$!
     echo "$pid" >"$PID_FILE"
     echo "Background pid: $pid"
@@ -1146,21 +1197,6 @@ cmd_start() {
   fi
 
   # ── router mode (default): llama-swap front door on :PORT ──────────────
-  ensure_api_key
-  ensure_router_bin || return 1
-
-  if router_ready; then
-    echo "Router already running on $(router_local_base)"
-    [[ -f "$PID_FILE" ]] && echo "pid: $(cat "$PID_FILE")"
-    cmd_urls 2>/dev/null || true
-    if [[ "$bind_host" == "0.0.0.0" ]] || router_lan_bound; then
-      maybe_ensure_firewall_lan prompt || true
-    fi
-    return 0
-  fi
-
-  local key
-  key="$(api_key)"
   if ! models_cli render-swap --out "$ROUTER_CONFIG" --api-key "$key" \
       "${sel_args[@]}" "${fit_args[@]}" "${eng_args[@]}" "${search_args[@]}" \
       --gpu-util "$GPU_UTIL" >/dev/null; then
@@ -1184,7 +1220,7 @@ cmd_start() {
   fi
 
   mkdir -p "$DATA"
-  nohup "$ROUTER_BIN" -config "$ROUTER_CONFIG" -listen "$listen" >>"$LOG_FILE" 2>&1 &
+  nohup setsid "$ROUTER_BIN" -config "$ROUTER_CONFIG" -listen "$listen" >>"$LOG_FILE" 2>&1 &
   local pid=$!
   echo "$pid" >"$PID_FILE"
   echo "Background pid: $pid"
@@ -1233,8 +1269,14 @@ cmd_stop() {
     pid="$(cat "$PID_FILE" 2>/dev/null || true)"
     cmdline="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
     if [[ -n "$pid" ]] && echo "$cmdline" | grep -qE "llama-swap|llama-server|vllm"; then
-      kill "$pid" 2>/dev/null || true
-      sleep 1
+      # Servers are started with setsid, so pid is the process-group leader:
+      # signalling -pid also stops engine children (llama-server, vLLM workers).
+      kill -TERM -- "-${pid}" 2>/dev/null || kill "$pid" 2>/dev/null || true
+      for _ in $(seq 1 20); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.5
+      done
+      kill -KILL -- "-${pid}" 2>/dev/null || true
     elif [[ -n "$pid" ]]; then
       echo "NOTE: pid $pid from $PID_FILE is not an inference server; leaving it alone"
     fi
