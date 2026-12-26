@@ -72,6 +72,35 @@ single engine on `:18440` without llama-swap.
 
 ---
 
+## Releases & versioning
+
+Every push to `main` runs `.github/workflows/release.yml`:
+
+1. `scripts/next_version.py` derives the next **SemVer** version from Conventional
+   Commits since the last `vX.Y.Z` tag — `feat!:` / `BREAKING CHANGE:` → major,
+   `feat:` → minor, `fix:` / `perf:` → patch; docs/chore/ci/test/refactor/style/build
+   alone produce no release.
+2. `scripts/build_release.sh <tag>` builds `billet-<version>.tar.gz` (CLI, `lib/`,
+   `models.json`, `install.sh`, docs, `VERSION`) plus `SHA256SUMS`.
+3. CI gates (shellcheck + unit tests) must pass, then the tag is created and a
+   GitHub Release is published with auto-generated notes and both assets.
+
+**Install a pinned release (no git checkout needed):**
+
+```bash
+curl -fsSLO https://github.com/DataKnifeAI/billet/releases/download/vX.Y.Z/billet-X.Y.Z.tar.gz
+curl -fsSLO https://github.com/DataKnifeAI/billet/releases/download/vX.Y.Z/SHA256SUMS
+sha256sum -c SHA256SUMS
+tar xzf billet-X.Y.Z.tar.gz
+cd billet-X.Y.Z && ./bin/billet install
+billet version
+```
+
+Local build: `bash scripts/build_release.sh v1.2.3` → `dist/`.
+`billet version` prints the release tag (or git describe on a checkout).
+
+---
+
 ## Commands
 
 | Command | Description |
@@ -94,6 +123,7 @@ single engine on `:18440` without llama-swap.
 | `billet deps` | Check OS GPU deps (apt/dnf/yum/zypper/pacman); `--install` |
 | `billet install` | OS deps + venv + vLLM + llama-swap + CLI link |
 | `billet update` | git pull + upgrade vLLM |
+| `billet version` | Print release tag (or `git describe` on a checkout) |
 | `billet help` | Full CLI help |
 
 `billet models` shows the license of every row. Non-permissive rows need

@@ -1,0 +1,76 @@
+---
+name: Release
+
+# Semantic versioning from Conventional Commits on main:
+#   feat!: / BREAKING CHANGE -> major, feat: -> minor, fix:/perf: -> patch.
+# No release-worthy commits -> no tag, no release.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: tag + release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Decide next version
+        id: version
+        run: |
+          set -euo pipefail
+          if out="$(python3 scripts/next_version.py)"; then
+            version="v${out}"
+            echo "version=${version}" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "next release: ${version}"
+          else
+            rc=$?
+            if [[ "$rc" -eq 3 ]]; then
+              echo "No release-worthy commits since the last tag."
+              echo "release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            exit "$rc"
+          fi
+
+      - name: Gate — shell + tests
+        if: steps.version.outputs.release == 'true'
+        run: |
+          bash -n bin/billet install.sh scripts/build_release.sh
+          shellcheck -S warning bin/billet install.sh scripts/build_release.sh
+          python3 -m unittest discover -s tests -v
+
+      - name: Build release artifact
+        if: steps.version.outputs.release == 'true'
+        run: |
+          bash scripts/build_release.sh "${{ steps.version.outputs.version }}"
+          ls -lap dist/
+          cat dist/SHA256SUMS
+
+      - name: Create tag and GitHub Release
+        if: steps.version.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          gh release create "$VERSION" \
+            "dist/billet-${VERSION#v}.tar.gz" dist/SHA256SUMS \
+            --repo "$REPO" \
+            --target "$SHA" \
+            --title "billet $VERSION" \
+            --generate-notes

@@ -1124,20 +1124,23 @@ hermes chat</pre>
           <thead><tr><th>Command</th><th>Description</th></tr></thead>
           <tbody>
             <tr><td><code>billet deps</code></td><td>Check / install OS GPU packages (curl, git, NVIDIA driver)</td></tr>
-            <tr><td><code>billet install</code></td><td>Deps check + uv + vLLM venv + CLI link</td></tr>
+            <tr><td><code>billet install</code></td><td>Deps check + uv + vLLM venv + pinned llama-swap + CLI link</td></tr>
             <tr><td><code>billet update</code></td><td>git pull + upgrade vLLM + refresh CLI</td></tr>
-            <tr><td><code>billet recommend</code></td><td>GPU detect → model/settings for Hermes</td></tr>
-            <tr><td><code>billet recommend --apply</code></td><td>Write <code>recommended.env</code></td></tr>
-            <tr><td><code>billet start</code></td><td>Foreground vLLM on loopback</td></tr>
+            <tr><td><code>billet version</code></td><td>Print the release tag (SemVer) or git describe</td></tr>
+            <tr><td><code>billet models</code></td><td>Model rows: tier, engine, license, VRAM, ctx</td></tr>
+            <tr><td><code>billet recommend</code></td><td>Best row for free VRAM; <code>--apply</code> writes <code>recommended.env</code></td></tr>
+            <tr><td><code>billet start</code></td><td>Foreground llama-swap router on <code>:18440</code> (API key)</td></tr>
             <tr><td><code>billet start -b</code></td><td>Background; log + PID file</td></tr>
-            <tr><td><code>billet start --lan</code></td><td>Expose vLLM on LAN; prompts firewall allow</td></tr>
+            <tr><td><code>billet start --lan</code></td><td>Expose the router on LAN (key required); prompts firewall allow</td></tr>
+            <tr><td><code>billet start --tier T</code> / <code>--model ID</code></td><td>Serve one tier / model id only</td></tr>
+            <tr><td><code>billet start --direct</code></td><td>Skip the router: one engine on <code>:18440</code> (still keyed)</td></tr>
             <tr><td><code>billet firewall</code></td><td>Check / allow TCP port for remote Hermes</td></tr>
-            <tr><td><code>billet urls</code></td><td>Print local + LAN API URLs</td></tr>
-            <tr><td><code>billet stop</code> / <code>pause</code></td><td>Stop vLLM — free GPU for games and other tasks</td></tr>
-            <tr><td><code>billet doctor</code></td><td>GPU / CUDA / health checks</td></tr>
-            <tr><td><code>billet bench</code></td><td>Tool-call smoke test</td></tr>
-            <tr><td><code>billet configure</code></td><td>Wire Hermes to local vLLM</td></tr>
-            <tr><td><code>billet configure --url URL</code></td><td>Wire Hermes to remote vLLM</td></tr>
+            <tr><td><code>billet urls</code></td><td>Print local + LAN API URLs + API key path</td></tr>
+            <tr><td><code>billet stop</code> / <code>pause</code></td><td>Stop router + engines — free GPU for games and other tasks</td></tr>
+            <tr><td><code>billet doctor</code></td><td>GPU / engines / model table / router / Hermes wiring</td></tr>
+            <tr><td><code>billet bench</code></td><td>Tool-call smoke test through the router</td></tr>
+            <tr><td><code>billet configure</code></td><td>Wire Hermes to the router via <code>hermes config set</code></td></tr>
+            <tr><td><code>billet configure --url URL</code></td><td>Wire Hermes to a remote router</td></tr>
             <tr><td><code>billet status</code></td><td>URLs + <code>/v1/models</code></td></tr>
           </tbody>
         </table>
