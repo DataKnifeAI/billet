@@ -741,7 +741,7 @@
         <div class="pillar">
           <div class="pillar-icon">🔓</div>
           <h3>Uncensored by default</h3>
-          <p>Default model is Nous Hermes 3 — tuned for agent work without corporate alignment blocking your prompts.</p>
+          <p>Default model is Qwen3.8 27B (Apache-2.0) on llama.cpp — a tiered table also offers Qwen4 35B-A3B.</p>
         </div>
         <div class="pillar">
           <div class="pillar-icon">⚡</div>
@@ -778,7 +778,7 @@
         <div class="arch-arrow">→</div>
         <div class="arch-node">
           <div class="label">API</div>
-          <div class="name">:8000/v1</div>
+          <div class="name">:18440/v1</div>
           <div class="detail">OpenAI-compatible</div>
         </div>
         <div class="arch-arrow">→</div>
@@ -807,7 +807,7 @@
       <div class="model-grid">
         <div class="model-card featured">
           <div>
-            <h3>solidrust/Hermes-3-Llama-3.1-8B-AWQ</h3>
+            <h3>unsloth/Qwen3.8-27B-GGUF</h3>
             <p class="tagline">The Billet default. Uncensored, fast tool calls, fits 24GB at 64k context.</p>
             <div class="model-badges">
               <span class="badge badge-default">default</span>
@@ -824,7 +824,7 @@
 
         <div class="model-card">
           <div>
-            <h3>NousResearch/Hermes-3-Llama-3.1-8B</h3>
+            <h3>unsloth/Qwen4-35B-A3B-GGUF</h3>
             <p class="tagline">BF16 weights — higher quality, heavier VRAM. Best on a clean 24GB+ GPU.</p>
             <div class="model-badges">
               <span class="badge badge-free">uncensored</span>
@@ -894,7 +894,7 @@
       </p>
       <div class="grid" style="margin-bottom: 1.25rem">
         <div class="card"><strong>GPU host</strong><span><code>billet start -b --lan</code><br><code>billet urls</code></span></div>
-        <div class="card"><strong>Controller</strong><span><code>billet configure --url http://&lt;gpu-host&gt;:8000/v1</code><br><code>hermes chat</code></span></div>
+        <div class="card"><strong>Controller</strong><span><code>billet configure --url http://&lt;gpu-host&gt;:18440/v1</code><br><code>hermes chat</code></span></div>
       </div>
       <div class="arch-flow">
         <div class="arch-node">
@@ -911,7 +911,7 @@
         <div class="arch-arrow">→</div>
         <div class="arch-node">
           <div class="label">LAN</div>
-          <div class="name">:8000/v1</div>
+          <div class="name">:18440/v1</div>
           <div class="detail">start --lan</div>
         </div>
         <div class="arch-arrow">→</div>
@@ -972,7 +972,7 @@
         <div class="arch-arrow">→</div>
         <div class="arch-node">
           <div class="label">LAN</div>
-          <div class="name">:8000/v1</div>
+          <div class="name">:18440/v1</div>
           <div class="detail">Billet</div>
         </div>
         <div class="arch-arrow">→</div>
@@ -983,7 +983,7 @@
         </div>
       </div>
       <p style="margin-top: 1rem; font-size: 0.9rem; color: var(--dim)">
-        Each client machine: <code>billet configure --url http://&lt;gpu-host&gt;:8000/v1</code> then <code>hermes chat</code>.
+        Each client machine: <code>billet configure --url http://&lt;gpu-host&gt;:18440/v1</code> then <code>hermes chat</code>.
         <a href="https://github.com/DataKnifeAI/billet/blob/main/docs/advanced.md#orchestrator--sub-agents">Full setup →</a>
       </p>
     </section>
@@ -1017,8 +1017,8 @@ billet bench</pre>
           <strong>Wire Hermes (setup wizard)</strong>
           <pre>hermes setup
 # → Full setup → Inference Provider → Custom endpoint (enter URL manually)
-# Base URL: http://127.0.0.1:8000/v1
-# API key: (empty)  model: hermes3:8b  context: 65536
+# Base URL: http://127.0.0.1:18440/v1
+# API key: ~/.local/share/billet/api.key  model: qwen3.8-27b  context: 65536
 
 # Or provider only: hermes setup model
 
@@ -1059,9 +1059,9 @@ billet start -b   # resume when done</pre>
           <thead><tr><th>Prompt</th><th>Billet value</th></tr></thead>
           <tbody>
             <tr><td>Provider</td><td><strong>Custom endpoint (enter URL manually)</strong></td></tr>
-            <tr><td>Base URL</td><td><code>http://127.0.0.1:8000/v1</code></td></tr>
+            <tr><td>Base URL</td><td><code>http://127.0.0.1:18440/v1</code></td></tr>
             <tr><td>API key</td><td>Leave empty (no auth on loopback)</td></tr>
-            <tr><td>Model name</td><td><code>hermes3:8b</code> — served name, not the HuggingFace path</td></tr>
+            <tr><td>Model name</td><td><code>qwen3.8-27b</code> — served name, not the HuggingFace path</td></tr>
             <tr><td>Context length</td><td><code>65536</code> — Hermes agent minimum</td></tr>
             <tr><td>Provider name</td><td><code>billet</code> (optional named provider)</td></tr>
           </tbody>
@@ -1069,7 +1069,7 @@ billet start -b   # resume when done</pre>
       </div>
 
       <pre>billet start -b          # vLLM must be running first
-billet status            # confirm hermes3:8b
+billet status            # confirm qwen3.8-27b
 
 hermes setup              # Full setup → Inference Provider → Custom endpoint
 # or: hermes setup model
@@ -1080,13 +1080,13 @@ hermes chat</pre>
       <p style="margin-top:1rem;color:var(--muted)">
         <strong>Remote GPU host:</strong> run <code>billet start -b --lan</code> on the inference box,
         then <code>hermes setup model</code> on the controller with the <code>lan:</code> URL from <code>billet urls</code>,
-        or <code>billet configure --url http://&lt;gpu-host&gt;:8000/v1</code>.
+        or <code>billet configure --url http://&lt;gpu-host&gt;:18440/v1</code>.
       </p>
 
-      <div class="warn-line" style="margin-top:1rem"><strong>Firewall</strong> <code>billet start --lan</code> detects UFW/firewalld and prompts to allow TCP 8000 — or <code>billet firewall --allow</code></div>
-      <div class="warn-line"><strong>Probe fails</strong> Wait for vLLM to finish loading — <code>tail -f ~/.local/share/billet/vllm.log</code></div>
-      <div class="warn-line"><strong>No tool calls</strong> Run <code>billet bench</code> first; model must be <code>hermes3:8b</code> with context <code>65536</code></div>
-      <div class="warn-line"><strong>Switch in chat</strong> <code>/model custom:billet:hermes3:8b</code> after wizard setup</div>
+      <div class="warn-line" style="margin-top:1rem"><strong>Firewall</strong> <code>billet start --lan</code> detects UFW/firewalld and prompts to allow TCP 18440 — or <code>billet firewall --allow</code></div>
+      <div class="warn-line"><strong>Probe fails</strong> Wait for vLLM to finish loading — <code>tail -f ~/.local/share/billet/router.log</code></div>
+      <div class="warn-line"><strong>No tool calls</strong> Run <code>billet bench</code> first; model must be <code>qwen3.8-27b</code> with context <code>65536</code></div>
+      <div class="warn-line"><strong>Switch in chat</strong> <code>/model qwen3.8-27b</code> after wizard setup</div>
     </section>
 
     <section id="requirements">
@@ -1104,10 +1104,10 @@ hermes chat</pre>
         <table>
           <thead><tr><th>Default</th><th>Value</th></tr></thead>
           <tbody>
-            <tr><td>Model</td><td><code>solidrust/Hermes-3-Llama-3.1-8B-AWQ</code></td></tr>
-            <tr><td>API name</td><td><code>hermes3:8b</code></td></tr>
+            <tr><td>Table</td><td><code>models.json</code> (override: <code>BILLET_MODELS</code>)</td></tr>
+            <tr><td>API name</td><td><code>qwen3.8-27b</code></td></tr>
             <tr><td>Bind</td><td><code>127.0.0.1</code> (loopback; <code>start --lan</code> → <code>0.0.0.0</code>)</td></tr>
-            <tr><td>Port</td><td><code>8000</code></td></tr>
+            <tr><td>Port</td><td><code>18440</code></td></tr>
             <tr><td>Context</td><td><code>65536</code> (Hermes agent minimum)</td></tr>
             <tr><td>KV cache</td><td><code>fp8</code></td></tr>
             <tr><td>Tool parser</td><td><code>hermes</code></td></tr>
@@ -1150,8 +1150,8 @@ hermes chat</pre>
       <div class="warn-line"><strong>Gaming / heavy GPU</strong> <code>billet stop</code> before launching — default 64k uses ~20GB VRAM. Resume with <code>billet start -b</code>.</div>
       <div class="warn-line"><strong>VRAM full</strong> <code>billet stop</code> first, close other GPU apps, or <code>export BILLET_GPU_UTIL=0.65</code> — run <code>billet recommend</code>.</div>
       <div class="warn-line"><strong>Port busy</strong> <code>export BILLET_PORT=8001</code> then <code>billet configure</code>.</div>
-      <div class="warn-line"><strong>Remote Hermes</strong> GPU host: <code>billet start -b --lan</code> (prompts firewall) + <code>billet urls</code>; controller: <code>configure --url http://&lt;gpu-host&gt;:8000/v1</code></div>
-      <div class="warn-line"><strong>Background start failed</strong> <code>tail -f ~/.local/share/billet/vllm.log</code></div>
+      <div class="warn-line"><strong>Remote Hermes</strong> GPU host: <code>billet start -b --lan</code> (prompts firewall) + <code>billet urls</code>; controller: <code>configure --url http://&lt;gpu-host&gt;:18440/v1</code></div>
+      <div class="warn-line"><strong>Background start failed</strong> <code>tail -f ~/.local/share/billet/router.log</code></div>
       <div class="warn-line"><strong>No nvcc</strong> Fine — PyTorch sampler fallback works. CUDA toolkit is optional speedup.</div>
       <div class="warn-line"><strong>Docker CUDA errors</strong> Use native Billet (host vLLM). Avoids <code>CUDA_ERROR_UNKNOWN</code> in containers.</div>
     </section>

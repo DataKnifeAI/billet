@@ -3,7 +3,7 @@
 ![Billet — Hermes Agent + vLLM Linux setup](docs/assets/billet-hero.jpg)
 
 
-**Billet — local inference stock for the Tang fleet.** One-script Linux setup for [Hermes Agent](https://github.com/NousResearch/hermes-agent) on **your GPU** via [vLLM](https://github.com/vllm-project/vllm).
+**Billet — local inference stock for the Tang fleet.** One-script Linux setup for [Hermes Agent](https://github.com/NousResearch/hermes-agent) on **your GPU**: a tiered model table, a router (llama-swap) on one URL, and per-model engines (llama.cpp, vLLM).
 
 Formerly **enodios** / **coldberth**. CLI and data dir are `billet` / `~/.local/share/billet` (re-run install after pull).
 
@@ -13,7 +13,7 @@ Local inference. Fast tool calling. No cloud API keys.
 |---------|------|
 | [tang](https://github.com/DataKnifeAI/tang) | Verify spine |
 | [inferge](https://github.com/DataKnifeAI/inferge) | RSI plane (points `OPENAI_BASE_URL` here later) |
-| **Billet** | Local Hermes + vLLM stock |
+| **Billet** | Local Hermes inference stock |
 | [bolster](https://github.com/DataKnifeAI/bolster) | Fasten agents into the cluster |
 | [hamon](https://github.com/DataKnifeAI/hamon) | Observe-only status |
 
@@ -23,11 +23,26 @@ Local inference. Fast tool calling. No cloud API keys.
 
 ## Overview
 
-Billet installs vLLM, tunes it for Hermes 3 (64k context, tool parser), and wires Hermes to `http://127.0.0.1:8000/v1`.
+Billet keeps **one model table** (`models.json`) and renders everything from it:
 
-**Install order:** Billet → start vLLM → Hermes Agent → `hermes setup`.
+- **model rows** — id, engine (`llamacpp` | `vllm`), tier, license, context, VRAM estimate, flags
+- **tiers** — `quality` / `balanced` / `speed` (tier name → model id)
+- **license gate** — non-permissive rows (e.g. Llama 3.1 Community) are skipped by default and refused unless `--allow-license`
 
-Default model: `solidrust/Hermes-3-Llama-3.1-8B-AWQ` served as `hermes3:8b` (~20GB VRAM @ 64k on a 4090).
+`billet start` launches **llama-swap** on `127.0.0.1:18440` in front of those rows: one `/v1/models`, model-id routing, one resident model per GPU, idle unload (TTL), and an API key (`~/.local/share/billet/api.key`).
+
+Default table (all Apache-2.0):
+
+| id | tier | engine | VRAM | notes |
+|----|------|--------|------|-------|
+| `qwen3.8-27b` | quality | llama.cpp | ~19 GB | dense 27B, MTP spec-decode, 64k |
+| `qwen4-35b-a3b` | balanced | llama.cpp | ~32 GB | MoE 3B active, 1M ctx, MTP |
+| `qwen4-35b-a3b-fp8` | balanced | vLLM | ~64 GB | FP8, tensor parallel (2+ GPUs) |
+| `hermes3-8b` | speed | vLLM | ~20 GB | **gated** — Llama 3.1 Community License |
+
+Hermes-managed local runtimes own ports **18434–18437**; billet uses **18440+**.
+
+**Install order:** Billet → start router → Hermes Agent → `billet configure`.
 
 **More:** [Advanced setup & reference](docs/advanced.md) — wizard walkthrough, distributed Hermes, tuning, troubleshooting.
 
@@ -36,22 +51,22 @@ Default model: `solidrust/Hermes-3-Llama-3.1-8B-AWQ` served as `hermes3:8b` (~20
 ## Quick start
 
 ```bash
-# 1. Billet + vLLM
+# 1. Billet (vLLM venv + pinned llama-swap + CLI)
 curl -fsSL https://raw.githubusercontent.com/DataKnifeAI/billet/main/install.sh | bash
-billet recommend --apply && source ~/.local/share/billet/recommended.env
-billet start -b && billet bench
+billet models                       # rows: tier, engine, license, VRAM
+billet recommend --apply            # best row for this GPU → recommended.env
+source ~/.local/share/billet/recommended.env
+billet start -b                     # router on :18440 (serves rows that fit the GPU)
+billet bench                        # tool-call smoke test through the router
 
-# 2. Hermes (after vLLM is up)
-curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash
-hermes setup    # Full setup → Inference Provider → Custom endpoint
-# URL: http://127.0.0.1:8000/v1  model: hermes3:8b  context: 65536
-
-# Or skip wizard:
-billet configure && hermes chat
-
-# Free GPU for games / heavy tasks:
-billet stop      # resume: billet start -b
+# 2. Hermes — point it at the router (uses `hermes config set`)
+billet configure
+hermes chat
 ```
+
+`billet start` uses llama.cpp rows from `~/.hermes/models` or `~/.local/share/billet/models`
+(set `BILLET_MODELS_DIR` for another folder). `billet start --direct --model <id>` runs a
+single engine on `:18440` without llama-swap.
 
 **Update:** `billet update`
 
@@ -61,21 +76,28 @@ billet stop      # resume: billet start -b
 
 | Command | Description |
 |---------|-------------|
+| `billet models` | List model rows (tier, engine, license, VRAM, ctx); `--json` |
+| `billet recommend` | Pick the best row that fits free VRAM (`--apply` writes env) |
+| `billet start -b` | Start llama-swap router on `127.0.0.1:18440` |
+| `billet start --lan` | Expose the router on LAN (API key required) |
+| `billet start --tier T` / `--model ID` | Serve one tier / model ids only |
+| `billet start --direct` | Skip router: one engine on `:18440` |
+| `billet stop` / `pause` | Stop router + engines — free GPU VRAM |
+| `billet configure` | Point Hermes at the router via `hermes config set` |
+| `billet configure --url URL` | Point Hermes at a remote router |
+| `billet status` | Router `/v1/models` status |
+| `billet router config` | Print generated `llama-swap.yaml` |
+| `billet bench [model]` | Tool-call latency test through the router |
+| `billet doctor` | GPU, engines, model table, router, Hermes wiring, conflicts |
+| `billet urls` | Local + LAN API URLs + API key path |
+| `billet firewall` | Check / allow port 18440 (`--allow`) |
 | `billet deps` | Check OS GPU deps (apt/dnf/yum/zypper/pacman); `--install` |
-| `billet install` | OS deps check + venv + vLLM + CLI link |
+| `billet install` | OS deps + venv + vLLM + llama-swap + CLI link |
 | `billet update` | git pull + upgrade vLLM |
-| `billet recommend` | GPU → model/settings (`--apply` to save) |
-| `billet start -b` | Background vLLM (loopback) |
-| `billet start --lan` | Expose on LAN for remote Hermes |
-| `billet stop` / `pause` | Free GPU VRAM |
-| `billet configure` | Wire Hermes to local vLLM |
-| `billet configure --url URL` | Wire Hermes to remote vLLM |
-| `billet firewall` | Check / allow port 8000 (`--allow`) |
-| `billet urls` | Local + LAN API URLs |
-| `billet status` | `/v1/models` + URLs |
-| `billet bench` | Tool-call smoke test |
-| `billet doctor` | GPU, venv, endpoint health |
 | `billet help` | Full CLI help |
+
+`billet models` shows the license of every row. Non-permissive rows need
+`--allow-license` to start intentionally.
 
 ---
 
@@ -86,41 +108,29 @@ billet stop      # resume: billet start -b
 ```mermaid
 flowchart LR
   U[You] --> H[Hermes Agent]
-  H -->|127.0.0.1:8000/v1| V[vLLM]
-  V --> G[NVIDIA GPU]
+  H -->|127.0.0.1:18440/v1 + key| R[llama-swap router]
+  R -->|model id| L[llama.cpp engine]
+  R -->|model id| V[vLLM engine]
+  L --> G[NVIDIA GPU]
+  V --> G
   H --> T[Tools]
 ```
 
 **Distributed** — see [advanced guide](docs/advanced.md#distributed-hermes):
+controller Hermes points at `billet start --lan` on the GPU host
+(`billet configure --url http://<gpu-host>:18440/v1`, with the API key).
 
-```mermaid
-flowchart LR
-  U[You] --> C[Controller Hermes]
-  C -->|LAN :8000/v1| V[vLLM GPU host]
-  V --> G[NVIDIA GPU]
-```
-
-**Orchestrator + sub-agents** — see [advanced guide](docs/advanced.md#orchestrator--sub-agents):
-
-```mermaid
-flowchart TB
-  U[You] --> O[Hermes Orchestrator]
-  O -->|delegate| C1[Client Hermes]
-  O -->|delegate| C2[Client Hermes]
-  O -->|delegate| C3[Client Hermes]
-  O -->|plan :8000/v1| VO[vLLM]
-  C1 -->|infer| V[vLLM via Billet]
-  C2 -->|infer| V
-  C3 -->|infer| V
-  C1 --> T1[Sub-task tools]
-  C2 --> T2[Sub-task tools]
-  C3 --> T3[Sub-task tools]
-  VO --> G[NVIDIA GPU hosts]
-  V --> G
-```
+**Multi-GPU / cluster:** rows declare the engine; vLLM tensor-parallel covers
+2+ GPUs in one box (`qwen4-35b-a3b-fp8`), and the same router config scales to
+one router per host. Tier routing is Hermes' job: main model = `quality`,
+auxiliary/subagents = `balanced` or `speed`.
 
 ---
 
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+Model licenses are carried per row in `models.json`. Billet ships only
+Apache-2.0 rows by default and gates non-permissive ones behind
+`--allow-license`.

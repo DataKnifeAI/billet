@@ -5,52 +5,63 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 DATA="${BILLET_DATA:-$HOME/.local/share/billet}"
 VENV="${BILLET_VENV:-$DATA/.venv}"
-PORT="${BILLET_PORT:-8000}"
-MODEL="${BILLET_MODEL:-solidrust/Hermes-3-Llama-3.1-8B-AWQ}"
-SERVED_NAME="${BILLET_SERVED_NAME:-hermes3:8b}"
-MAX_LEN="${BILLET_MAX_MODEL_LEN:-65536}"
+PORT="${BILLET_PORT:-18440}"                      # router front door
 GPU_UTIL="${BILLET_GPU_UTIL:-0.75}"
-KV_CACHE_DTYPE="${BILLET_KV_CACHE_DTYPE:-fp8}"
-PROVIDER_NAME="${BILLET_PROVIDER:-billet}"
 HERMES_CONFIG="${HERMES_CONFIG:-$HOME/.hermes/config.yaml}"
-LOG_FILE="${BILLET_LOG:-$DATA/vllm.log}"
-PID_FILE="${BILLET_PID_FILE:-$DATA/vllm.pid}"
+LOG_FILE="${BILLET_LOG:-$DATA/router.log}"
+PID_FILE="${BILLET_PID_FILE:-$DATA/router.pid}"
 PYTHON="${BILLET_PYTHON:-3.14}"
+MODELS_OVERRIDE="${BILLET_MODELS:-$DATA/models.json}"
+DEFAULT_MODELS_FILE="$ROOT/models.json"
+MODELS_LIB="$ROOT/lib/models.py"
+API_KEY_FILE="${BILLET_API_KEY_FILE:-$DATA/api.key}"
+ROUTER_CONFIG="${BILLET_ROUTER_CONFIG:-$DATA/llama-swap.yaml}"
+ROUTER_BIN="${BILLET_LLAMA_SWAP:-$DATA/bin/llama-swap}"
+SWAP_VERSION="${BILLET_LLAMA_SWAP_VERSION:-286}"
 
 usage() {
   cat <<EOF
-Billet — local Hermes Agent + vLLM (local inference stock for the Tang fleet)
+Billet — local inference stack for Hermes Agent (tiers, router, open engines)
 
 Usage: billet <command>
 
 Commands:
-  deps        Check OS packages for GPU inference (curl, git, NVIDIA driver)
-  install     Install uv venv + vLLM, link this CLI to ~/.local/bin
-  update      git pull billet + upgrade vLLM + refresh CLI link
-  start       Run vLLM (foreground by default; -b/--background to detach)
-  stop        Stop vLLM — free GPU VRAM for games / other tasks
+  models      List model rows (tier, engine, license, VRAM, ctx)
+  start       Start the local router (llama-swap) serving model rows
+  stop        Stop the router and its engines — free GPU VRAM
   pause       Alias for stop
-  doctor      Check GPU, CUDA, venv, and endpoint health
-  recommend   Detect GPU VRAM and suggest model/settings for Hermes Agent
-  bench       Tool-call latency test against vLLM
-  configure   Point Hermes config at vLLM (local or remote URL)
-  urls        Print vLLM API URLs (local + LAN for distributed Hermes)
+  configure   Point Hermes at the router (uses hermes config set)
+  status      Router /v1/models status
+  doctor      GPU, engines, router, model table, Hermes wiring
+  recommend   Pick the best fitting model row for this GPU
+  bench       Tool-call latency test against the router
+  urls        Print router API URLs (local + LAN)
+  router      Print/validate the generated llama-swap config
+  deps        Check OS packages for GPU inference (curl, git, NVIDIA driver)
+  install     Install uv venv + vLLM + llama-swap, link this CLI
+  update      git pull billet + upgrade vLLM + refresh CLI link
   firewall    Check / allow LAN firewall access for remote Hermes (port ${PORT})
-  status      Show vLLM /v1/models status
   help        Show this help
 
 Environment:
   BILLET_DIR     Git checkout for update (default: ~/.local/share/billet/src)
   BILLET_PYTHON   Python for vLLM venv (default: 3.14)
-  BILLET_DATA, BILLET_VENV, BILLET_PORT, BILLET_MODEL
-  BILLET_GPU_UTIL, BILLET_MAX_MODEL_LEN, BILLET_PROVIDER
-  BILLET_LOG, BILLET_PID_FILE
+  BILLET_DATA, BILLET_VENV, BILLET_PORT (router, default 18440)
+  BILLET_MODELS   Per-machine model table JSON (default: $DEFAULT_MODELS_FILE)
+  BILLET_MODELS_DIR  Extra dir searched for GGUF files (also ~/.hermes/models)
+  BILLET_LLAMA_SERVER  llama-server binary (default: PATH, then Hermes tools)
+  BILLET_VLLM     vLLM binary (default: <venv>/bin/vllm)
+  BILLET_GPU_UTIL
+  BILLET_API_KEY_FILE (default: $API_KEY_FILE)
+  BILLET_LOG, BILLET_PID_FILE, BILLET_ROUTER_CONFIG
   BILLET_FIREWALL=allow|skip  (non-interactive firewall prompt on start --lan)
   BILLET_UPDATE_CHECK=skip    (disable update-available notice on start)
   BILLET_UPDATE_CHECK_INTERVAL  Seconds between git fetches (default: 21600)
   BILLET_DEPS=allow|skip      (non-interactive deps prompt on install)
 
-  vLLM binds 127.0.0.1 by default; use "start --lan" to expose on the LAN (no API auth)
+  Router binds 127.0.0.1:${PORT} by default; "start --lan" exposes it on the LAN.
+  The router always requires the API key at $API_KEY_FILE.
+  Hermes-managed local runtimes own 18434-18437; billet uses ${PORT}+.
 
 Docs: https://dataknifeai.github.io/billet/
 Repo: https://github.com/DataKnifeAI/billet
@@ -517,8 +528,8 @@ cmd_update_venv() {
   fi
   echo ""
   echo "Updated billet @ ${rev}"
-  if vllm_ready; then
-    echo "vLLM is still running on the old build — restart: billet stop && billet start -b"
+  if router_ready; then
+    echo "Router is still running on the old build — restart: billet stop && billet start -b"
   else
     echo "Next: billet start -b"
   fi
@@ -585,8 +596,8 @@ cmd_update() {
 
   echo "== Update billet =="
   echo "source: $src"
-  if vllm_ready; then
-    echo "note:  vLLM is running — plan to restart after update"
+  if router_ready; then
+    echo "note:  router is running — plan to restart after update"
   fi
   echo ""
   echo "== git pull =="
@@ -610,6 +621,7 @@ cmd_install() {
   require_gpu || true
   ensure_uv
   upgrade_vllm_venv
+  install_llama_swap
   link_cli
   if [[ -d /opt/cuda/bin ]] && ! grep -q 'CUDA_HOME=/opt/cuda' "$HOME/.bashrc" 2>/dev/null; then
     cat >> "$HOME/.bashrc" <<'EOF'
@@ -622,18 +634,12 @@ EOF
   fi
   echo ""
   echo "Done. Next:"
-  echo "  billet recommend  # GPU → model/settings for Hermes Agent"
+  echo "  billet models     # model rows: tier, engine, license, VRAM"
+  echo "  billet recommend  # best row for this GPU"
   echo "  billet doctor"
-  echo "  billet start -b   # background (or foreground in another terminal)"
-  echo "  # install Hermes Agent, then billet configure or hermes setup"
+  echo "  billet start -b   # router on :${PORT} (foreground without -b)"
+  echo "  billet configure  # point Hermes at the router (hermes config set)"
   echo "  hermes chat"
-}
-
-require_venv() {
-  if [[ ! -x "$VENV/bin/vllm" ]]; then
-    echo "ERROR: vLLM not installed. Run: billet install"
-    exit 1
-  fi
 }
 
 vllm_env() {
@@ -649,33 +655,63 @@ lan_ip() {
     || true
 }
 
-vllm_local_base() {
+router_local_base() {
   echo "http://127.0.0.1:${PORT}/v1"
 }
 
-vllm_lan_base() {
+router_lan_base() {
   local ip
   ip="$(lan_ip)"
   [[ -n "$ip" ]] && echo "http://${ip}:${PORT}/v1"
 }
 
-vllm_ready() {
-  curl -sf --max-time 2 "$(vllm_local_base)/models" &>/dev/null
+api_key() {
+  if [[ -s "$API_KEY_FILE" ]]; then
+    tr -d '[:space:]' <"$API_KEY_FILE"
+  fi
 }
 
-vllm_lan_bound() {
-  ss -ltnH 2>/dev/null | grep -qE "0\.0\.0\.0:${PORT}[[:space:]]"
+ensure_api_key() {
+  mkdir -p "$DATA"
+  chmod 700 "$DATA" 2>/dev/null || true
+  if [[ ! -s "$API_KEY_FILE" ]]; then
+    (umask 077; python3 -c 'import secrets; print(secrets.token_urlsafe(32))' >"$API_KEY_FILE")
+    echo "Generated router API key: $API_KEY_FILE"
+  fi
+  chmod 600 "$API_KEY_FILE" 2>/dev/null || true
+}
+
+router_ready() {
+  local key
+  key="$(api_key)"
+  [[ -n "$key" ]] || return 1
+  curl -sf --max-time 2 -H "Authorization: Bearer ${key}" "$(router_local_base)/models" &>/dev/null
+}
+
+router_lan_bound() {
+  ss -ltnH 2>/dev/null | grep -qE "(0\.0\.0\.0|\*|\[::\]):${PORT}[[:space:]]"
 }
 
 start_usage() {
   cat <<EOF
 Usage: billet start [-b|--background] [-l|--lan] [--no-firewall]
+                   [--model ID[,ID]] [--tier quality|balanced|speed]
+                   [--direct] [--allow-license] [--force]
 
-  (default)   Bind 127.0.0.1 only (local Hermes on this machine)
-  -l, --lan   Bind 0.0.0.0 — expose vLLM on the LAN for remote Hermes agents
+  (default)   Start the llama-swap router on 127.0.0.1:${PORT} serving every
+              permissive model row in the model table. Models load on demand
+              (one resident at a time) and idle-unload after the row's TTL.
+  -l, --lan   Bind 0.0.0.0 — expose the router on the LAN (API key required)
   -b, --background   Detach; logs to \$BILLET_LOG (default: $LOG_FILE)
+  --model ID  Serve only these model ids (comma-separated, repeatable)
+  --tier T    Serve the model(s) for tier T instead (see: billet models)
+  --direct    Skip the router: run one engine directly on :${PORT} (still uses the API key)
+  --allow-license  Allow non-permissive rows (e.g. Llama 3.1 Community)
+  --force     Start even when another GPU process or Hermes runtime is present
   --no-firewall   Skip firewall detect/prompt (also: BILLET_FIREWALL=skip)
 
+  BILLET_MODEL_ID / BILLET_TIER (from recommended.env) select the model when
+  no --model / --tier flag is given.
   Distributed Hermes: GPU host runs "billet start -b --lan"; controller runs
   "billet configure --url http://<gpu-host>:${PORT}/v1"
 EOF
@@ -683,11 +719,15 @@ EOF
 
 configure_usage() {
   cat <<EOF
-Usage: billet configure [--url BASE_URL] [--lan]
+Usage: billet configure [--url BASE_URL] [--model ID] [--key KEY] [--lan]
 
-  (default)   http://127.0.0.1:${PORT}/v1 — Hermes on the same machine as vLLM
-  --url URL   Custom OpenAI base URL (remote GPU / Hermes-controlling-Hermes)
+  (default)   http://127.0.0.1:${PORT}/v1 — Hermes on the same machine as the router
+  --url URL   Custom OpenAI base URL (remote router / another GPU host)
+  --model ID  Model id to set as Hermes' default (default: quality tier)
+  --key KEY   Router API key (default: read from $API_KEY_FILE)
   --lan       Use this machine's LAN IP (GPU host; remote agents use urls output)
+
+  Uses "hermes config set" — never edits config.yaml directly.
 EOF
 }
 
@@ -698,7 +738,47 @@ normalize_base_url() {
 }
 
 print_lan_warning() {
-  echo "WARN: LAN mode — no API auth. Trusted local network only."
+  echo "NOTE: LAN mode is protected by the router API key ($API_KEY_FILE)."
+}
+
+find_llama_server() {
+  if [[ -n "${BILLET_LLAMA_SERVER:-}" ]]; then
+    echo "$BILLET_LLAMA_SERVER"
+    return 0
+  fi
+  if command -v llama-server &>/dev/null; then
+    command -v llama-server
+    return 0
+  fi
+  local cand
+  cand="$(ls -1d "$HOME"/.hermes/tools/llamacpp-*/llama-server 2>/dev/null | sort | tail -1 || true)"
+  if [[ -n "$cand" ]]; then
+    echo "$cand"
+    return 0
+  fi
+  return 1
+}
+
+find_vllm_bin() {
+  if [[ -n "${BILLET_VLLM:-}" ]]; then
+    echo "$BILLET_VLLM"
+    return 0
+  fi
+  if [[ -x "$VENV/bin/vllm" ]]; then
+    echo "$VENV/bin/vllm"
+    return 0
+  fi
+  return 1
+}
+
+models_cli() {
+  local table="$DEFAULT_MODELS_FILE"
+  if [[ -n "${BILLET_MODELS:-}" ]]; then
+    table="$BILLET_MODELS"
+  elif [[ -f "$MODELS_OVERRIDE" ]]; then
+    table="$MODELS_OVERRIDE"
+  fi
+  python3 "$MODELS_LIB" --table "$table" "$@"
 }
 
 lan_subnet() {
@@ -892,24 +972,105 @@ cmd_firewall() {
   maybe_ensure_firewall_lan "$mode"
 }
 
-prepare_vllm() {
-  require_venv
-  # shellcheck disable=SC1091
-  source "$VENV/bin/activate"
-  vllm_env
-  extra_args=()
-  [[ -n "$KV_CACHE_DTYPE" ]] && extra_args+=(--kv-cache-dtype "$KV_CACHE_DTYPE")
+ensure_router_bin() {
+  if [[ -x "$ROUTER_BIN" ]]; then
+    return 0
+  fi
+  if command -v llama-swap &>/dev/null; then
+    ROUTER_BIN="$(command -v llama-swap)"
+    return 0
+  fi
+  echo "ERROR: llama-swap not installed (expected $ROUTER_BIN)." >&2
+  echo "  Run: billet install        # downloads pinned llama-swap v$SWAP_VERSION" >&2
+  echo "  Or:  BILLET_LLAMA_SWAP=/path/to/llama-swap billet start" >&2
+  return 1
+}
+
+install_llama_swap() {
+  if [[ -x "$ROUTER_BIN" ]]; then
+    return 0
+  fi
+  local arch
+  case "$(uname -m)" in
+    x86_64|amd64) arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) echo "ERROR: llama-swap: unsupported arch $(uname -m)" >&2; return 1 ;;
+  esac
+  local asset="llama-swap_${SWAP_VERSION}_linux_${arch}.tar.gz"
+  local base="https://github.com/mostlygeek/llama-swap/releases/download/v${SWAP_VERSION}"
+  local url="${base}/${asset}"
+  local sums_url="${base}/llama-swap_${SWAP_VERSION}_checksums.txt"
+  local tmp
+  tmp="$(mktemp -d)"
+  echo "Downloading llama-swap v${SWAP_VERSION} (${arch})..."
+  if ! curl -fsSL "$url" -o "$tmp/$asset" || ! curl -fsSL "$sums_url" -o "$tmp/checksums.txt"; then
+    echo "ERROR: llama-swap download failed ($url)" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  # Release-published SHA-256 must match before the binary is unpacked.
+  if ! (cd "$tmp" && grep -E "^[0-9a-f]{64}  ${asset}\$" checksums.txt >"sums.txt" \
+        && sha256sum -c --status sums.txt); then
+    echo "ERROR: llama-swap checksum verification failed for $asset" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  if tar -xzf "$tmp/$asset" -C "$tmp" && [[ -f "$tmp/llama-swap" ]]; then
+    mkdir -p "$(dirname "$ROUTER_BIN")"
+    install -m 0755 "$tmp/llama-swap" "$ROUTER_BIN"
+    echo "Installed $ROUTER_BIN (sha256 verified)"
+  else
+    echo "ERROR: llama-swap archive did not contain a llama-swap binary" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  rm -rf "$tmp"
+}
+
+gpu_compute_apps() {
+  command -v nvidia-smi &>/dev/null || return 0
+  nvidia-smi --query-compute-apps=pid,process_name,used_gpu_memory --format=csv,noheader,nounits 2>/dev/null \
+    | awk -F', ' 'NR>0 && $3+0 >= 1024 { printf "  pid %s %s %s MiB\n", $1, $2, $3 }'
+}
+
+gpu_conflict_warn() {
+  local conflicts=0 p
+  local apps
+  apps="$(gpu_compute_apps || true)"
+  if [[ -n "$apps" ]]; then
+    echo "GPU already holds >=1 GB from other processes:"
+    echo "$apps"
+    conflicts=1
+  fi
+  for p in 18434 18435 18436 18437; do
+    if ss -ltnH 2>/dev/null | grep -qE ":${p}[[:space:]]"; then
+      echo "WARN: port ${p} is in use (Hermes-managed local runtime?) — one model per GPU."
+      conflicts=1
+    fi
+  done
+  return "$conflicts"
 }
 
 cmd_start() {
   local background=0
   local bind_host="127.0.0.1"
   local skip_firewall=0
+  local direct=0 force=0 allow_license=0
+  local model_sel="" tier_sel=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -b|--background) background=1; shift ;;
       -l|--lan) bind_host="0.0.0.0"; shift ;;
       --no-firewall) skip_firewall=1; shift ;;
+      --model)
+        [[ $# -ge 2 ]] || { echo "ERROR: --model requires an argument"; exit 1; }
+        model_sel="${model_sel:+$model_sel,}$2"; shift 2 ;;
+      --tier)
+        [[ $# -ge 2 ]] || { echo "ERROR: --tier requires an argument"; exit 1; }
+        tier_sel="$2"; shift 2 ;;
+      --direct) direct=1; shift ;;
+      --allow-license) allow_license=1; shift ;;
+      --force) force=1; shift ;;
       -h|--help) start_usage; return 0 ;;
       *) echo "Unknown option: $1"; start_usage; exit 1 ;;
     esac
@@ -917,64 +1078,160 @@ cmd_start() {
   [[ "$skip_firewall" -eq 0 ]] || export BILLET_FIREWALL=skip
   maybe_notify_update_available || true
 
-  if vllm_ready; then
-    echo "vLLM already running on $(vllm_local_base)"
-    [[ -f "$PID_FILE" ]] && echo "pid: $(cat "$PID_FILE")"
-    cmd_urls 2>/dev/null || true
-    if [[ "$bind_host" == "0.0.0.0" ]] || vllm_lan_bound; then
+  # recommended.env exports these; pass them through when no flag was given.
+  if [[ -z "$model_sel" && -z "$tier_sel" ]]; then
+    if [[ -n "${BILLET_MODEL_ID:-}" ]]; then
+      model_sel="$BILLET_MODEL_ID"
+    elif [[ -n "${BILLET_TIER:-}" ]]; then
+      tier_sel="$BILLET_TIER"
+    fi
+  fi
+
+  ensure_api_key
+  if [[ "$direct" -eq 0 ]]; then
+    ensure_router_bin || return 1
+  fi
+
+  # Already serving on this port? Report and return before any GPU checks —
+  # the running server itself is what holds the VRAM.
+  if router_ready; then
+    if [[ "$direct" -eq 1 ]]; then
+      echo "Engine already answering on $(router_local_base)"
+    else
+      echo "Router already running on $(router_local_base)"
+      [[ -f "$PID_FILE" ]] && echo "pid: $(cat "$PID_FILE")"
+      cmd_urls 2>/dev/null || true
+    fi
+    if [[ "$bind_host" == "0.0.0.0" ]] || router_lan_bound; then
       maybe_ensure_firewall_lan prompt || true
     fi
     return 0
   fi
 
-  prepare_vllm
-  echo "Starting vLLM on ${bind_host}:${PORT} (model=${SERVED_NAME}, context=${MAX_LEN})"
-  echo "Local API: $(vllm_local_base)"
+  local -a sel_args=() fit_args=()
+  [[ -n "$model_sel" ]] && sel_args+=(--models "$model_sel")
+  [[ -n "$tier_sel" ]] && sel_args+=(--tier "$tier_sel")
+  [[ "$allow_license" -eq 1 ]] && sel_args+=(--allow-license)
+  if [[ -z "$model_sel" ]] && command -v nvidia-smi &>/dev/null; then
+    local free_mib
+    free_mib="$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d '[:space:]')"
+    if [[ -n "$free_mib" ]]; then
+      fit_args+=(--fits-gb "$(python3 -c "print(f'{$free_mib / 1024:.2f}')")")
+    fi
+  fi
+
+  local ids
+  if ! ids="$(models_cli select "${sel_args[@]}" "${fit_args[@]}")"; then
+    return 1
+  fi
+  [[ -n "$ids" ]] || { echo "ERROR: no models selected"; return 1; }
+
+  if gpu_conflict_warn; then :; else
+    if [[ "$force" -eq 0 ]]; then
+      echo "ERROR: another GPU process is using this card (or a Hermes runtime owns 18434-18437)."
+      echo "  Free VRAM first (billet stop / Hermes local runtime Pause), or pass --force."
+      return 1
+    fi
+    echo "WARN: --force set; continuing with GPU contention."
+  fi
+
+  local llama_server="" vllm_bin="" key
+  llama_server="$(find_llama_server || true)"
+  vllm_bin="$(find_vllm_bin || true)"
+  key="$(api_key)"
+  local -a eng_args=() search_args=()
+  [[ -n "$llama_server" ]] && eng_args+=(--llama-server "$llama_server")
+  [[ -n "$vllm_bin" ]] && eng_args+=(--vllm "$vllm_bin")
+  [[ -n "${BILLET_MODELS_DIR:-}" ]] && search_args+=(--search-dir "$BILLET_MODELS_DIR")
+  search_args+=(--search-dir "$DATA/models")
+
+  # ── direct mode: one engine on :PORT, no router ────────────────────────
+  if [[ "$direct" -eq 1 ]]; then
+    local id="${ids%%,*}"
+    local -a cmdv=()
+    local tmpv
+    tmpv="$(mktemp)"
+    if ! models_cli cmd "$id" --argv --port "$PORT" --host "$bind_host" --api-key "$key" \
+        "${eng_args[@]}" "${search_args[@]}" --gpu-util "$GPU_UTIL" >"$tmpv"; then
+      rm -f "$tmpv"
+      return 1
+    fi
+    mapfile -d '' -t cmdv <"$tmpv"
+    rm -f "$tmpv"
+    [[ ${#cmdv[@]} -gt 0 ]] || { echo "ERROR: could not build engine command for $id"; return 1; }
+
+    echo "Starting engine directly on ${bind_host}:${PORT} (model=${id})"
+    echo "Local API: $(router_local_base)"
+    echo "API key:   $API_KEY_FILE (required)"
+    if [[ "$bind_host" == "0.0.0.0" ]]; then
+      print_lan_warning
+      maybe_ensure_firewall_lan prompt || true
+    fi
+    # vLLM needs the venv on PATH and the FlashInfer sampler toggle
+    export PATH="$VENV/bin:$PATH"
+    vllm_env
+    if [[ "$background" -eq 0 ]]; then
+      exec setsid "${cmdv[@]}"
+    fi
+    mkdir -p "$DATA"
+    nohup setsid "${cmdv[@]}" >>"$LOG_FILE" 2>&1 &
+    local pid=$!
+    echo "$pid" >"$PID_FILE"
+    echo "Background pid: $pid"
+    echo "Log: $LOG_FILE"
+    for _ in $(seq 1 90); do
+      if router_ready; then
+        echo "Ready: $(router_local_base)"
+        return 0
+      fi
+      if ! kill -0 "$pid" 2>/dev/null; then
+        echo "ERROR: engine exited during startup. Last log lines:"
+        tail -20 "$LOG_FILE" 2>/dev/null || true
+        rm -f "$PID_FILE"
+        return 1
+      fi
+      sleep 2
+    done
+    echo "WARN: still starting after 3m — check: tail -f $LOG_FILE"
+    return 0
+  fi
+
+  # ── router mode (default): llama-swap front door on :PORT ──────────────
+  if ! models_cli render-swap --out "$ROUTER_CONFIG" --api-key "$key" \
+      "${sel_args[@]}" "${fit_args[@]}" "${eng_args[@]}" "${search_args[@]}" \
+      --gpu-util "$GPU_UTIL" >/dev/null; then
+    return 1
+  fi
+
+  local listen="${bind_host}:${PORT}"
+  echo "Starting router on ${listen} (models: ${ids//,/ })"
+  echo "Local API: $(router_local_base)"
+  echo "API key:   $API_KEY_FILE"
   if [[ "$bind_host" == "0.0.0.0" ]]; then
     print_lan_warning
     local lan
-    lan="$(vllm_lan_base)"
+    lan="$(router_lan_base)"
     [[ -n "$lan" ]] && echo "LAN API:   ${lan}"
     maybe_ensure_firewall_lan prompt || true
   fi
 
   if [[ "$background" -eq 0 ]]; then
-    exec vllm serve "$MODEL" \
-      --host "$bind_host" \
-      --port "$PORT" \
-      --max-model-len "$MAX_LEN" \
-      --gpu-memory-utilization "$GPU_UTIL" \
-      --quantization awq \
-      --enable-auto-tool-choice \
-      --tool-call-parser hermes \
-      --served-model-name "$SERVED_NAME" \
-      --no-enable-flashinfer-autotune \
-      "${extra_args[@]}"
+    exec "$ROUTER_BIN" -config "$ROUTER_CONFIG" -listen "$listen"
   fi
 
   mkdir -p "$DATA"
-  nohup vllm serve "$MODEL" \
-    --host "$bind_host" \
-    --port "$PORT" \
-    --max-model-len "$MAX_LEN" \
-    --gpu-memory-utilization "$GPU_UTIL" \
-    --quantization awq \
-    --enable-auto-tool-choice \
-    --tool-call-parser hermes \
-    --served-model-name "$SERVED_NAME" \
-    --no-enable-flashinfer-autotune \
-    "${extra_args[@]}" >>"$LOG_FILE" 2>&1 &
+  nohup setsid "$ROUTER_BIN" -config "$ROUTER_CONFIG" -listen "$listen" >>"$LOG_FILE" 2>&1 &
   local pid=$!
   echo "$pid" >"$PID_FILE"
   echo "Background pid: $pid"
   echo "Log: $LOG_FILE"
 
-  for _ in $(seq 1 90); do
-    if vllm_ready; then
-      echo "Ready: $(vllm_local_base)"
+  for _ in $(seq 1 30); do
+    if router_ready; then
+      echo "Ready: $(router_local_base)"
       if [[ "$bind_host" == "0.0.0.0" ]]; then
         local lan
-        lan="$(vllm_lan_base)"
+        lan="$(router_lan_base)"
         [[ -n "$lan" ]] && echo "LAN:   ${lan}"
         echo "Remote Hermes: billet configure --url ${lan:-http://<this-host>:${PORT}/v1}"
         firewall_status_line || true
@@ -982,15 +1239,15 @@ cmd_start() {
       return 0
     fi
     if ! kill -0 "$pid" 2>/dev/null; then
-      echo "ERROR: vLLM exited during startup. Last log lines:"
+      echo "ERROR: llama-swap exited during startup. Last log lines:"
       tail -20 "$LOG_FILE" 2>/dev/null || true
       rm -f "$PID_FILE"
       return 1
     fi
-    sleep 2
+    sleep 1
   done
 
-  echo "WARN: still starting after 3m — check: tail -f $LOG_FILE"
+  echo "WARN: router not answering after 30s — check: tail -f $LOG_FILE"
   return 0
 }
 
@@ -1003,303 +1260,101 @@ gpu_vram_summary() {
 
 cmd_stop() {
   local was_running=0
-  if vllm_ready; then
+  if router_ready; then
     was_running=1
   fi
 
   if [[ -f "$PID_FILE" ]]; then
-    kill "$(cat "$PID_FILE")" 2>/dev/null || true
+    local pid cmdline
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    cmdline="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && echo "$cmdline" | grep -qE "llama-swap|llama-server|vllm"; then
+      # Servers are started with setsid, so pid is the process-group leader:
+      # signalling -pid also stops engine children (llama-server, vLLM workers).
+      kill -TERM -- "-${pid}" 2>/dev/null || kill "$pid" 2>/dev/null || true
+      for _ in $(seq 1 20); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.5
+      done
+      kill -KILL -- "-${pid}" 2>/dev/null || true
+    elif [[ -n "$pid" ]]; then
+      echo "NOTE: pid $pid from $PID_FILE is not an inference server; leaving it alone"
+    fi
     rm -f "$PID_FILE"
   fi
-  pkill -f "${VENV}/bin/vllm serve" 2>/dev/null || true
-  pkill -f 'vllm serve.*hermes3:8b' 2>/dev/null || true
   sleep 1
 
-  if vllm_ready; then
+  if router_ready; then
     echo "WARN: port ${PORT} still responding"
     return 1
   fi
 
   if [[ "$was_running" -eq 1 ]]; then
-    echo "vLLM stopped — GPU VRAM released for games and other heavy GPU tasks"
+    echo "Router stopped — GPU VRAM released for games and other heavy GPU tasks"
   else
-    echo "vLLM not running (port ${PORT} down)"
+    echo "Router not running (port ${PORT} down)"
   fi
   gpu_vram_summary || true
   echo "Resume inference: billet start -b"
 }
 
 cmd_recommend() {
-  python3 - "$@" <<'PY'
-import json, os, shutil, subprocess, sys
+  local shell_only=0 json_only=0 apply=0 allow_license=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --shell) shell_only=1; shift ;;
+      --json) json_only=1; shift ;;
+      --apply) apply=1; shift ;;
+      --allow-license) allow_license=1; shift ;;
+      -h|--help) recommend_usage; return 0 ;;
+      *) echo "Unknown option: $1"; recommend_usage; exit 1 ;;
+    esac
+  done
 
-HERMES_MIN_CTX = 65536
-DATA = os.path.expanduser(os.environ.get("BILLET_DATA", os.path.expanduser("~/.local/share/billet")))
+  if ! command -v nvidia-smi &>/dev/null; then
+    echo "ERROR: nvidia-smi not found — no NVIDIA GPU detected." >&2
+    return 1
+  fi
+  local free_mib free_gb
+  free_mib="$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d '[:space:]')"
+  [[ -n "$free_mib" ]] || { echo "ERROR: could not read GPU free memory" >&2; return 1; }
+  free_gb="$(python3 -c "print(f'{$free_mib / 1024:.2f}')")"
 
-def query_gpu():
-    if not shutil.which("nvidia-smi"):
-        return None
-    r = subprocess.run(
-        [
-            "nvidia-smi",
-            "--query-gpu=index,name,memory.total,memory.free,memory.used",
-            "--format=csv,noheader,nounits",
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if r.returncode != 0 or not r.stdout.strip():
-        return None
-    rows = []
-    for line in r.stdout.strip().splitlines():
-        idx, name, total, free, used = [x.strip() for x in line.split(",")]
-        rows.append(
-            {
-                "index": int(idx),
-                "name": name,
-                "total_mib": int(total),
-                "free_mib": int(free),
-                "used_mib": int(used),
-            }
-        )
-    return rows
+  local -a args=(--free-gb "$free_gb")
+  [[ "$allow_license" -eq 1 ]] && args+=(--allow-license)
+  local env_file="$DATA/recommended.env"
 
-def other_compute_vram():
-    r = subprocess.run(
-        [
-            "nvidia-smi",
-            "--query-compute-apps=pid,process_name,used_gpu_memory",
-            "--format=csv,noheader,nounits",
-        ],
-        capture_output=True,
-        text=True,
-    )
-    apps = []
-    if r.returncode == 0:
-        for line in r.stdout.strip().splitlines():
-            if not line.strip():
-                continue
-            parts = [p.strip() for p in line.split(",")]
-            if len(parts) >= 3:
-                apps.append(
-                    {
-                        "pid": parts[0],
-                        "name": parts[1],
-                        "vram_mib": int(parts[2]) if parts[2].isdigit() else 0,
-                    }
-                )
-    return apps
-
-def pick_profile(total_mib, free_mib, shared_gpu):
-    awq = {
-        "model": "solidrust/Hermes-3-Llama-3.1-8B-AWQ",
-        "served_name": "hermes3:8b",
-        "quantization": "awq",
-        "kv_cache_dtype": "fp8",
-        "context_length": HERMES_MIN_CTX,
-        "tool_parser": "hermes",
-        "uncensored": True,
-        "tools": True,
-    }
-
-    if total_mib < 8000:
-        return {
-            **awq,
-            "tier": "unsupported",
-            "gpu_util": None,
-            "context_length": HERMES_MIN_CTX,
-            "feasible": False,
-            "summary": "GPU VRAM too small for Hermes Agent at 64k context.",
-            "notes": [
-                "Hermes Agent needs at least 64k context for reliable tool loops.",
-                "Use a cloud provider in Hermes, or a GPU with 12GB+ VRAM.",
-            ],
-        }
-
-    if total_mib < 12000:
-        return {
-            **awq,
-            "tier": "8gb-class",
-            "gpu_util": 0.92,
-            "feasible": False,
-            "summary": "10–12GB GPUs usually cannot hold Hermes 3 8B AWQ at 64k.",
-            "notes": [
-                "You may get OOM even with fp8 KV cache and max GPU util.",
-                "Upgrade to 16GB+ VRAM, or use Hermes with a cloud API.",
-            ],
-        }
-
-    if total_mib < 16000:
-        util = 0.90 if free_mib >= 10000 and not shared_gpu else 0.82
-        return {
-            **awq,
-            "tier": "12gb-class",
-            "gpu_util": util,
-            "feasible": free_mib >= 9000,
-            "summary": "12GB VRAM: Hermes 3 8B AWQ at 64k is tight but often works.",
-            "notes": [
-                "Close browsers, games, and Ollama before starting.",
-                "First start may take 1–2 minutes while weights download.",
-            ],
-        }
-
-    if total_mib < 22000:
-        util = 0.80 if free_mib >= 14000 and not shared_gpu else 0.70
-        return {
-            **awq,
-            "tier": "16gb-class",
-            "gpu_util": util,
-            "feasible": free_mib >= 11000,
-            "summary": "16GB VRAM: good fit for Hermes 3 8B AWQ + 64k agent context.",
-            "notes": [
-                "Close other GPU apps if startup reports insufficient memory.",
-            ],
-        }
-
-    util = 0.75 if free_mib >= 18000 and not shared_gpu else 0.65
-    profile = {
-        **awq,
-        "tier": "24gb-class",
-        "gpu_util": util,
-        "feasible": free_mib >= 14000,
-        "summary": "24GB VRAM: ideal for Billet defaults (fast uncensored Hermes agent).",
-        "notes": [
-            "Measured ~20GB VRAM at 64k + fp8 KV on RTX 4090.",
-        ],
-    }
-    if total_mib >= 40000 and free_mib >= 30000:
-        profile["alt_model"] = "NousResearch/Hermes-3-Llama-3.1-8B"
-        profile["alt_notes"] = (
-            "BF16 weights need ~16GB+ free; 64k KV may still not fit — try only on a clean GPU."
-        )
-    return profile
-
-def shell_exports(profile):
-    lines = [
-        f'export BILLET_MODEL="{profile["model"]}"',
-        f'export BILLET_SERVED_NAME="{profile["served_name"]}"',
-        f'export BILLET_MAX_MODEL_LEN={profile["context_length"]}',
-        f'export BILLET_KV_CACHE_DTYPE={profile["kv_cache_dtype"]}',
-    ]
-    if profile.get("gpu_util") is not None:
-        lines.append(f'export BILLET_GPU_UTIL={profile["gpu_util"]}')
-    return lines
-
-def write_env_file(profile, path):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("# Generated by: billet recommend --apply\n")
-        for line in shell_exports(profile):
-            f.write(line + "\n")
-    return path
-
-args = sys.argv[1:]
-shell_only = "--shell" in args
-json_only = "--json" in args
-apply = "--apply" in args
-
-gpus = query_gpu()
-if not gpus:
-    print("ERROR: nvidia-smi not found or no NVIDIA GPU detected.", file=sys.stderr)
-    print("Hermes Agent local inference requires an NVIDIA GPU + driver.", file=sys.stderr)
-    sys.exit(1)
-
-gpu = gpus[0]
-apps = other_compute_vram()
-shared = gpu["used_mib"] > 2048 or len(apps) > 0
-profile = pick_profile(gpu["total_mib"], gpu["free_mib"], shared)
-profile["gpu"] = gpu
-profile["shared_gpu"] = shared
-profile["compute_apps"] = apps
-profile["hermes_min_context"] = HERMES_MIN_CTX
-
-if json_only:
-    print(json.dumps(profile, indent=2))
-    sys.exit(0 if profile.get("feasible", True) else 2)
-
-if shell_only:
-    if not profile.get("feasible", True):
-        print("# WARNING: current free VRAM may be too low — close GPU apps first", file=sys.stderr)
-    for line in shell_exports(profile):
-        print(line)
-    sys.exit(0 if profile.get("feasible", True) else 2)
-
-if apply:
-    path = write_env_file(profile, os.path.join(DATA, "recommended.env"))
-    print(f"Wrote {path}")
-    print("  source ~/.local/share/billet/recommended.env")
-    print("  billet start -b && billet configure && hermes chat")
-
-print("== GPU ==")
-print(f"device:     {gpu['name']} (cuda:{gpu['index']})")
-print(f"vram total: {gpu['total_mib']} MiB")
-print(f"vram free:  {gpu['free_mib']} MiB")
-print(f"vram used:  {gpu['used_mib']} MiB")
-if shared:
-    print("status:     shared (other processes using GPU)")
-    for app in apps[:5]:
-        print(f"  - pid {app['pid']} {app['name']}: {app['vram_mib']} MiB")
-else:
-    print("status:     mostly idle")
-print()
-
-print("== Hermes Agent requirements ==")
-print(f"  context_length >= {HERMES_MIN_CTX} (agent tool loops)")
-print("  model with native tool calling + hermes parser")
-print("  Hermes CLI: install after billet start — hermes setup → Full setup → Custom")
-print("              (or: billet configure)")
-print()
-
-print("== Recommendation ==")
-print(f"tier:    {profile['tier']}")
-print(f"summary: {profile['summary']}")
-print(f"feasible now: {'yes' if profile.get('feasible', True) else 'no — free more VRAM'}")
-print()
-print("model:       ", profile["model"])
-print("served name: ", profile["served_name"])
-print("context:     ", profile["context_length"])
-print("kv cache:    ", profile["kv_cache_dtype"])
-if profile.get("gpu_util") is not None:
-    print("gpu util:    ", profile["gpu_util"])
-print("tools:       ", "yes" if profile["tools"] else "no")
-print("uncensored:  ", "yes" if profile["uncensored"] else "no")
-print()
-
-for note in profile.get("notes", []):
-    print(f"  • {note}")
-if profile.get("alt_model"):
-    print()
-    print(f"optional (higher quality, tighter VRAM): {profile['alt_model']}")
-    print(f"  {profile.get('alt_notes', '')}")
-print()
-
-print("== Apply settings ==")
-print("Copy/paste before billet start:")
-print()
-for line in shell_exports(profile):
-    print(line)
-print()
-print("Or persist:")
-print("  billet recommend --apply")
-print("  source ~/.local/share/billet/recommended.env")
-print()
-print("Then:")
-print("  billet install   # if not done")
-print("  billet start -b")
-print("  # install Hermes Agent, then billet configure or hermes setup")
-print("  hermes chat")
-
-sys.exit(0 if profile.get("feasible", True) else 2)
-PY
+  if [[ "$apply" -eq 1 ]]; then
+    models_cli recommend "${args[@]}" --apply "$env_file" || return 1
+    echo "  source $env_file"
+    echo "  billet start -b && billet configure"
+    return 0
+  fi
+  if [[ "$json_only" -eq 1 ]]; then
+    models_cli recommend "${args[@]}" --json || return 1
+    return 0
+  fi
+  local out
+  out="$(models_cli recommend "${args[@]}")" || return 1
+  if [[ "$shell_only" -eq 1 ]]; then
+    local id
+    id="${out%% *}"
+    echo "export BILLET_MODEL_ID=\"$id\""
+    return 0
+  fi
+  echo "free VRAM: ${free_mib} MiB"
+  echo "recommended: ${out}"
+  echo ""
+  echo "Next: billet start -b && billet configure && hermes chat"
 }
 
 recommend_usage() {
   cat <<EOF
-Usage: billet recommend [--shell|--json|--apply]
+Usage: billet recommend [--shell|--json|--apply] [--allow-license]
 
-  Detect GPU VRAM and suggest model/settings for Hermes Agent (64k context).
+  Pick the best model row from the table that fits this GPU's FREE VRAM.
 
-  --shell   Print export commands only (eval: eval "\$(billet recommend --shell)")
+  --shell   Print export commands only
   --json    Machine-readable output
   --apply   Write ~/.local/share/billet/recommended.env
 EOF
@@ -1307,55 +1362,46 @@ EOF
 
 cmd_doctor() {
   echo "== billet =="
-  echo "data:  $DATA"
-  echo "venv:  $VENV"
-  echo "port:  $PORT"
-  echo "bind:  127.0.0.1 (default loopback; start --lan → 0.0.0.0)"
-  echo "model: $MODEL -> $SERVED_NAME"
+  echo "data:    $DATA"
+  echo "venv:    $VENV"
+  echo "router:  port $PORT (llama-swap: $ROUTER_BIN)"
+  echo "table:   $( [[ -f "$MODELS_OVERRIDE" ]] && echo "$MODELS_OVERRIDE" || echo "$DEFAULT_MODELS_FILE" )"
+  echo "api key: $API_KEY_FILE"
   echo ""
   echo "== GPU =="
   require_gpu || true
-  echo "Tip: billet recommend — GPU-specific model/settings for Hermes Agent"
   echo ""
+  echo "== Models =="
+  models_cli list || true
   echo ""
-  echo "== CUDA toolkit =="
-  if command -v nvcc &>/dev/null; then
-    nvcc --version | tail -1
-  elif [[ -x /opt/cuda/bin/nvcc ]]; then
-    echo "nvcc at /opt/cuda/bin/nvcc (not in PATH — set CUDA_HOME=/opt/cuda)"
+  echo "== Engines =="
+  echo "llama-server: $(find_llama_server || echo MISSING)"
+  echo "vLLM:         $(find_vllm_bin || echo 'not installed')"
+  echo ""
+  echo "== Router =="
+  if router_ready; then
+    echo "running on $(router_local_base)"
+    cmd_urls
+    curl -sf --max-time 3 -H "Authorization: Bearer $(api_key)" "$(router_local_base)/models" | python3 -m json.tool 2>/dev/null | head -30
+    if router_lan_bound; then
+      print_lan_warning
+      firewall_status_line || maybe_ensure_firewall_lan prompt || true
+    fi
   else
-    echo "nvcc not found (OK — PyTorch sampler fallback enabled)"
+    echo "not running (billet start -b)"
   fi
   echo ""
-  echo "== vLLM venv =="
-  if [[ -x "$VENV/bin/vllm" ]]; then
-    echo "OK: $VENV/bin/vllm (Python $(venv_python_version || echo unknown), target ${PYTHON})"
-    # shellcheck disable=SC1091
-    source "$VENV/bin/activate"
-    python -c "import torch; print('torch', torch.__version__, 'cuda', torch.cuda.is_available())"
-  else
-    echo "MISSING: run billet install"
-  fi
+  echo "== GPU conflicts =="
+  gpu_conflict_warn || true
   echo ""
   echo "== Hermes =="
   if command -v hermes &>/dev/null; then
     echo "OK: $(command -v hermes)"
   else
-    echo "hermes CLI not found — install after billet start: https://github.com/NousResearch/hermes-agent"
+    echo "hermes CLI not found — install Hermes Agent first"
   fi
-  echo ""
-  echo "== Endpoint =="
-  if vllm_ready; then
-    cmd_urls
-    echo ""
-    curl -sf --max-time 3 "$(vllm_local_base)/models" | python3 -m json.tool 2>/dev/null | head -15
-    if vllm_lan_bound; then
-      echo ""
-      print_lan_warning
-      firewall_status_line || maybe_ensure_firewall_lan prompt || true
-    fi
-  else
-    echo "vLLM not running on port ${PORT} (billet start)"
+  if [[ -f "$HERMES_CONFIG" ]]; then
+    grep -nE "^  (provider|default|base_url|api_mode):" "$HERMES_CONFIG" | head -8 || true
   fi
   echo ""
   echo "== Firewall =="
@@ -1363,10 +1409,10 @@ cmd_doctor() {
 }
 
 cmd_urls() {
-  echo "local: $(vllm_local_base)"
-  if vllm_lan_bound; then
+  echo "local: $(router_local_base)"
+  if router_lan_bound; then
     local lan
-    lan="$(vllm_lan_base)"
+    lan="$(router_lan_base)"
     if [[ -n "$lan" ]]; then
       echo "lan:   ${lan}"
       echo "remote hermes: billet configure --url ${lan}"
@@ -1376,23 +1422,34 @@ cmd_urls() {
   else
     echo "lan:   not exposed (default loopback — use: billet start --lan)"
   fi
+  echo "api key: $API_KEY_FILE"
 }
 
 cmd_bench() {
-  python3 <<PY
-import json, subprocess, time, sys
-url = "$(vllm_local_base)/chat/completions"
-model = "${SERVED_NAME}"
-tool = [{"type":"function","function":{"name":"calculator","description":"add","parameters":{"type":"object","properties":{"a":{"type":"number"},"b":{"type":"number"}},"required":["a","b"]}}}]
-payload = {"model":model,"messages":[{"role":"user","content":"calculator a=2 b=2"}],"tools":tool,"tool_choice":"required","max_tokens":80,"temperature":0}
+  local model="${1:-}"
+  if [[ -z "$model" ]]; then
+    model="$(models_cli select --tier quality 2>/dev/null | cut -d, -f1 || true)"
+  fi
+  [[ -n "$model" ]] || { echo "ERROR: could not pick a model (pass: billet bench <model-id>)"; return 1; }
+  local url key
+  url="$(router_local_base)/chat/completions"
+  key="$(api_key)"
+  python3 - "$url" "$model" "$key" <<'PY'
+import json, subprocess, sys, time
+url, model, key = sys.argv[1], sys.argv[2], sys.argv[3]
+tool = [{"type": "function", "function": {"name": "calculator", "description": "add", "parameters": {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}}, "required": ["a", "b"]}}}]
+payload = {"model": model, "messages": [{"role": "user", "content": "calculator a=2 b=2"}], "tools": tool, "tool_choice": "required", "max_tokens": 80, "temperature": 0}
+cmd = ["curl", "-s", url, "-H", "Content-Type: application/json", "-H", f"Authorization: Bearer {key}", "-d", json.dumps(payload)]
 t0 = time.time()
-r = subprocess.run(["curl","-s",url,"-H","Content-Type: application/json","-d",json.dumps(payload)],capture_output=True,text=True)
-dt = time.time()-t0
+r = subprocess.run(cmd, capture_output=True, text=True)
+dt = time.time() - t0
 try:
     d = json.loads(r.stdout)
-    tc = d["choices"][0]["message"].get("tool_calls")
-    print(f"latency={dt:.2f}s tool_calls={bool(tc)}")
-    if tc: print(json.dumps(tc[0], indent=2))
+    msg = d["choices"][0]["message"]
+    tc = msg.get("tool_calls")
+    print(f"model={model} latency={dt:.2f}s tool_calls={bool(tc)}")
+    if tc:
+        print(json.dumps(tc[0], indent=2))
     sys.exit(0 if tc else 1)
 except Exception as e:
     print("FAIL:", e, r.stdout[:300])
@@ -1401,83 +1458,90 @@ PY
 }
 
 cmd_configure() {
-  local base_url=""
+  local base_url="" model="" key=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --url)
         [[ $# -ge 2 ]] || { echo "ERROR: --url requires an argument"; configure_usage; exit 1; }
-        base_url="$2"
-        shift 2
-        ;;
+        base_url="$2"; shift 2 ;;
+      --model)
+        [[ $# -ge 2 ]] || { echo "ERROR: --model requires an argument"; configure_usage; exit 1; }
+        model="$2"; shift 2 ;;
+      --key)
+        [[ $# -ge 2 ]] || { echo "ERROR: --key requires an argument"; configure_usage; exit 1; }
+        key="$2"; shift 2 ;;
       --lan)
         local ip
         ip="$(lan_ip)"
         [[ -n "$ip" ]] || { echo "ERROR: could not detect LAN IP"; exit 1; }
-        base_url="http://${ip}:${PORT}/v1"
-        shift
-        ;;
+        base_url="http://${ip}:${PORT}/v1"; shift ;;
       -h|--help) configure_usage; return 0 ;;
       *) echo "Unknown option: $1"; configure_usage; exit 1 ;;
     esac
   done
-  [[ -n "$base_url" ]] || base_url="$(vllm_local_base)"
+  [[ -n "$base_url" ]] || base_url="$(router_local_base)"
   base_url="$(normalize_base_url "$base_url")"
-
-  mkdir -p "$(dirname "$HERMES_CONFIG")"
-  if [[ ! -f "$HERMES_CONFIG" ]]; then
-    echo "ERROR: $HERMES_CONFIG not found — run hermes setup first"
-    exit 1
+  if [[ -z "$model" ]]; then
+    model="$(models_cli select --tier quality 2>/dev/null | cut -d, -f1 || true)"
   fi
-  cp -a "$HERMES_CONFIG" "${HERMES_CONFIG}.bak.$(date +%Y%m%d%H%M%S)"
-  python3 <<PY
-from pathlib import Path
-import re
-path = Path("${HERMES_CONFIG}")
-text = path.read_text()
-provider = "${PROVIDER_NAME}"
-model = "${SERVED_NAME}"
-ctx = ${MAX_LEN}
-base = "${base_url}"
+  [[ -n "$model" ]] || { echo "ERROR: could not pick a default model (pass --model)"; return 1; }
+  [[ -n "$key" ]] || key="$(api_key)"
+  if [[ -z "$key" ]]; then
+    echo "WARN: no API key at $API_KEY_FILE — run 'billet start -b' once, or pass --key"
+  fi
 
-# model block
-text = re.sub(r"(?m)^  default:.*", f"  default: {model}", text, count=1)
-text = re.sub(r"(?m)^  provider:.*", f"  provider: custom:{provider}", text, count=1)
-text = re.sub(r"(?m)^  context_length:.*", f"  context_length: {ctx}", text, count=1)
+  if ! command -v hermes &>/dev/null; then
+    echo "ERROR: hermes CLI not found — install Hermes Agent first" >&2
+    return 1
+  fi
+  if [[ -f "$HERMES_CONFIG" ]]; then
+    cp -a "$HERMES_CONFIG" "${HERMES_CONFIG}.bak.$(date +%Y%m%d%H%M%S)"
+  fi
 
-block = f"""  - name: {provider}
-    base_url: {base}
-    models:
-      {model}:
-        context_length: {ctx}
-"""
-if "custom_providers:" not in text:
-    text += f"\ncustom_providers:\n{block}"
-else:
-    # replace or append provider entry
-    pat = rf"(?ms)  - name: {re.escape(provider)}\n.*?(?=\n  - name:|\nz|\n#|\nfallback_providers:|\n[a-z_]+:)"
-    if re.search(pat, text):
-        text = re.sub(pat, block.rstrip() + "\n", text)
-    else:
-        text = text.replace("custom_providers:\n", f"custom_providers:\n{block}", 1)
-
-path.write_text(text)
-print(f"Updated {path}")
-print(f"  provider: custom:{provider}")
-print(f"  base_url: {base}")
-print(f"  model:    {model}")
-PY
-  echo "Backup saved alongside config. Run: hermes chat"
+  hermes config set model.provider custom
+  hermes config set model.default "$model"
+  hermes config set model.base_url "$base_url"
+  hermes config set model.api_mode chat_completions
+  if [[ -n "$key" ]]; then
+    hermes config set model.api_key "$key" >/dev/null
+  fi
+  echo "Configured Hermes (via hermes config set):"
+  echo "  provider: custom"
+  echo "  base_url: $base_url"
+  echo "  model:    $model"
+  if [[ -n "$key" ]]; then echo "  api_key:  set (${#key} chars)"; else echo "  api_key:  unset"; fi
+  echo "Backup saved alongside config (if it existed). Run: hermes chat"
 }
 
 cmd_status() {
-  if ! vllm_ready; then
+  if ! router_ready; then
     echo "down"
     return 1
   fi
   [[ -f "$PID_FILE" ]] && echo "pid: $(cat "$PID_FILE")"
   cmd_urls
   echo ""
-  curl -sf "$(vllm_local_base)/models" | python3 -m json.tool 2>/dev/null
+  curl -sf --max-time 5 -H "Authorization: Bearer $(api_key)" "$(router_local_base)/models" | python3 -m json.tool 2>/dev/null
+}
+
+cmd_router() {
+  local sub="${1:-config}"
+  shift || true
+  case "$sub" in
+    config|-c)
+      if [[ -f "$ROUTER_CONFIG" ]]; then
+        cat "$ROUTER_CONFIG"
+      else
+        echo "no router config at $ROUTER_CONFIG — run: billet start -b"
+        return 1
+      fi
+      ;;
+    path) echo "$ROUTER_CONFIG" ;;
+    *)
+      echo "Usage: billet router [config|path]"
+      return 1
+      ;;
+  esac
 }
 
 main() {
@@ -1498,6 +1562,11 @@ main() {
       esac
       ;;
     _update_venv) shift; cmd_update_venv "${1:-$ROOT}" ;;
+    models)
+      shift
+      models_cli list "$@" || exit $?
+      ;;
+    router) shift; cmd_router "$@" ;;
     start) shift; cmd_start "$@" ;;
     stop|pause) cmd_stop ;;
     doctor) cmd_doctor ;;
@@ -1508,7 +1577,7 @@ main() {
         *) cmd_recommend "$@" ;;
       esac
       ;;
-    bench) cmd_bench ;;
+    bench) shift; cmd_bench "$@" ;;
     configure) shift; cmd_configure "$@" ;;
     urls) cmd_urls ;;
     firewall)
