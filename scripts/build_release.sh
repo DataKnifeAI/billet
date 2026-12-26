@@ -37,10 +37,10 @@ printf '%s\n' "$VERSION" >"$DEST/VERSION"
 find "$DEST" -name '__pycache__' -type d -prune -exec rm -rf {} +
 
 # Smoke the staged copy before packaging it: shell syntax + the model table CLI
-# must load and emit at least one row.
+# must exit 0 and print at least one row.
 bash -n "$DEST/bin/billet" "$DEST/install.sh"
-python3 "$DEST/lib/models.py" --table "$DEST/models.json" list --json \
-  | python3 -c 'import json, sys; d = json.load(sys.stdin); raise SystemExit(0 if d.get("models") else 1)'
+rows="$(python3 "$DEST/lib/models.py" --table "$DEST/models.json" list)"
+[[ -n "$rows" ]] || { echo "ERROR: staged model table is empty" >&2; exit 1; }
 
 mkdir -p "$OUT"
 rm -f "$OUT/${NAME}.tar.gz" "$OUT/SHA256SUMS"

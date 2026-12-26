@@ -45,10 +45,12 @@ def latest_tag(cwd: str | None) -> tuple[str | None, tuple[int, int, int]]:
     r = _git(cwd, "describe", "--tags", "--abbrev=0", "--match", "v*")
     if r.returncode == 0 and r.stdout.strip():
         candidates.append(r.stdout.strip())
-    # Fallback when the nearest tag is not strict SemVer: newest by tag date.
-    t = _git(cwd, "tag", "--list", "v*", "--merged", "HEAD", "--sort=-creatordate")
+    # Fallback when the nearest tag is not strict SemVer: reachable tags ordered
+    # by the tagged COMMIT date (tag-object creatordate can be newer than HEAD).
+    t = _git(cwd, "for-each-ref", "--merged=HEAD", "--sort=-committerdate",
+             "--format=%(refname:short)", "refs/tags/v*")
     if t.returncode != 0:
-        raise SystemExit(f"git tag failed: {t.stderr.strip()}")
+        raise SystemExit(f"git for-each-ref failed: {t.stderr.strip()}")
     candidates.extend(t.stdout.splitlines())
     for name in candidates:
         m = TAG_RE.match(name.strip())
@@ -65,24 +67,26 @@ def commits_since(cwd: str | None, tag: str | None) -> list[str]:
     return [c.strip() for c in r.stdout.split("\x1e") if c.strip()]
 
 
+_LEVEL_RANK = {"patch": 1, "minor": 2, "major": 3}
+
+
 def bump_for(messages: list[str]) -> str | None:
-    """Return 'major' | 'minor' | 'patch' | None for conventional-commit bodies."""
+    """Return the highest bump across all messages ('major' > 'minor' > 'patch')."""
     level: str | None = None
     for message in messages:
-        if BREAKING_FOOTER_RE.search(message):
-            return "major"
         first = message.splitlines()[0].strip() if message.splitlines() else ""
         m = HEADER_RE.match(first)
-        if not m:
-            continue
-        ctype = m.group("type").lower()
-        if m.group("breaking"):
-            return "major"
-        if ctype == "feat":
-            level = "minor"
+        ctype = m.group("type").lower() if m else ""
+        if BREAKING_FOOTER_RE.search(message) or (m and m.group("breaking")):
+            candidate = "major"
+        elif ctype == "feat":
+            candidate = "minor"
         elif ctype in ("fix", "perf"):
-            if level is None:
-                level = "patch"
+            candidate = "patch"
+        else:
+            continue
+        if level is None or _LEVEL_RANK[candidate] > _LEVEL_RANK[level]:
+            level = candidate
     return level
 
 

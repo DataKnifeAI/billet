@@ -70,6 +70,16 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          # Never touch an existing release or tag: those were not created by
+          # this run, so cleanup on failure would destroy history.
+          if gh release view "$VERSION" --repo "$REPO" >/dev/null 2>&1; then
+            echo "ERROR: release ${VERSION} already exists — refusing to modify it" >&2
+            exit 1
+          fi
+          if gh api "repos/${REPO}/git/ref/tags/${VERSION}" >/dev/null 2>&1; then
+            echo "ERROR: tag ${VERSION} already exists without a release — refusing to move it" >&2
+            exit 1
+          fi
           if gh release create "$VERSION" \
               "dist/billet-${VERSION#v}.tar.gz" dist/SHA256SUMS \
               --repo "$REPO" \
@@ -78,7 +88,7 @@ jobs:
               --generate-notes; then
             exit 0
           fi
-          echo "ERROR: release create failed for ${VERSION}; cleaning up tag so a retry can recreate it" >&2
+          echo "ERROR: release create failed for ${VERSION}; cleaning up the new tag so a retry can recreate it" >&2
           gh release delete "$VERSION" --repo "$REPO" --yes --cleanup-tag >/dev/null 2>&1 || true
           gh api -X DELETE "repos/${REPO}/git/refs/tags/${VERSION}" >/dev/null 2>&1 || true
           exit 1
