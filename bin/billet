@@ -683,10 +683,49 @@ ensure_api_key() {
 }
 
 router_ready() {
-  local key
+  router_serves ""
+}
+
+# Comma-separated model ids that must all appear in /v1/models ("" = any non-empty
+# list). A foreign server on the port answering 200 must never count as our router.
+router_serves() {
+  local want="${1:-}" key
   key="$(api_key)"
   [[ -n "$key" ]] || return 1
-  curl -sf --max-time 2 -H "Authorization: Bearer ${key}" "$(router_local_base)/models" &>/dev/null
+  curl -sf --max-time 3 -H "Authorization: Bearer ${key}" "$(router_local_base)/models" 2>/dev/null \
+    | python3 -c 'import json, sys
+wants = [w for w in sys.argv[1].split(",") if w]
+try:
+    rows = json.load(sys.stdin).get("data") or []
+except Exception:
+    raise SystemExit(1)
+ids = {str(r.get("id")) for r in rows if isinstance(r, dict)}
+raise SystemExit(0 if ids and all(w in ids for w in wants) else 1)' "$want"
+}
+
+# Process start time in clock ticks since boot (/proc/<pid>/stat field 22; the comm
+# field can hold spaces/parens so strip through ") " first). Proves a recorded pid is
+# still the process billet started — PID reuse must never be signalled.
+proc_starttime() {
+  local pid="$1" rest
+  [[ -r "/proc/${pid}/stat" ]] || return 1
+  rest="$(sed 's/^.*) //' "/proc/${pid}/stat" 2>/dev/null)" || return 1
+  printf '%s\n' "$rest" | awk '{print $20}'
+}
+
+# PID_FILE is "pid starttime" on one line; older single-pid files still parse.
+read_pid_record() {
+  PID_RECORD_PID=""
+  PID_RECORD_STARTTIME=""
+  [[ -f "$PID_FILE" ]] || return 1
+  read -r PID_RECORD_PID PID_RECORD_STARTTIME < "$PID_FILE" || true
+  [[ -n "$PID_RECORD_PID" ]]
+}
+
+write_pid_record() {
+  local pid="$1" starttime=""
+  starttime="$(proc_starttime "$pid" 2>/dev/null || true)"
+  printf '%s %s\n' "$pid" "$starttime" > "$PID_FILE"
 }
 
 router_lan_bound() {
@@ -1100,7 +1139,9 @@ cmd_start() {
       echo "Engine already answering on $(router_local_base)"
     else
       echo "Router already running on $(router_local_base)"
-      [[ -f "$PID_FILE" ]] && echo "pid: $(cat "$PID_FILE")"
+      if read_pid_record; then
+        echo "pid: ${PID_RECORD_PID}"
+      fi
       cmd_urls 2>/dev/null || true
     fi
     if [[ "$bind_host" == "0.0.0.0" ]] || router_lan_bound; then
@@ -1177,19 +1218,19 @@ cmd_start() {
     mkdir -p "$DATA"
     nohup setsid "${cmdv[@]}" >>"$LOG_FILE" 2>&1 &
     local pid=$!
-    echo "$pid" >"$PID_FILE"
+    write_pid_record "$pid"
     echo "Background pid: $pid"
     echo "Log: $LOG_FILE"
     for _ in $(seq 1 90); do
-      if router_ready; then
-        echo "Ready: $(router_local_base)"
-        return 0
-      fi
       if ! kill -0 "$pid" 2>/dev/null; then
         echo "ERROR: engine exited during startup. Last log lines:"
         tail -20 "$LOG_FILE" 2>/dev/null || true
         rm -f "$PID_FILE"
         return 1
+      fi
+      if router_serves "$id"; then
+        echo "Ready: $(router_local_base)"
+        return 0
       fi
       sleep 2
     done
@@ -1223,27 +1264,27 @@ cmd_start() {
   mkdir -p "$DATA"
   nohup setsid "$ROUTER_BIN" -config "$ROUTER_CONFIG" -listen "$listen" >>"$LOG_FILE" 2>&1 &
   local pid=$!
-  echo "$pid" >"$PID_FILE"
+  write_pid_record "$pid"
   echo "Background pid: $pid"
   echo "Log: $LOG_FILE"
 
   for _ in $(seq 1 30); do
-    if router_ready; then
-      echo "Ready: $(router_local_base)"
-      if [[ "$bind_host" == "0.0.0.0" ]]; then
-        local lan
-        lan="$(router_lan_base)"
-        [[ -n "$lan" ]] && echo "LAN:   ${lan}"
-        echo "Remote Hermes: billet configure --url ${lan:-http://<this-host>:${PORT}/v1}"
-        firewall_status_line || true
-      fi
-      return 0
-    fi
     if ! kill -0 "$pid" 2>/dev/null; then
       echo "ERROR: llama-swap exited during startup. Last log lines:"
       tail -20 "$LOG_FILE" 2>/dev/null || true
       rm -f "$PID_FILE"
       return 1
+    fi
+    if router_serves "$ids"; then
+      echo "Ready: $(router_local_base)"
+      if [[ "$bind_host" == "0.0.0.0" ]]; then
+        local lan
+        lan="$(router_lan_base)"
+        [[ -n "$lan" ]] && echo "LAN:   $lan"
+        echo "Remote Hermes: billet configure --url ${lan:-http://<this-host>:${PORT}/v1}"
+        firewall_status_line || true
+      fi
+      return 0
     fi
     sleep 1
   done
@@ -1265,11 +1306,13 @@ cmd_stop() {
     was_running=1
   fi
 
-  if [[ -f "$PID_FILE" ]]; then
-    local pid cmdline
-    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+  if read_pid_record; then
+    local pid="$PID_RECORD_PID" recorded="$PID_RECORD_STARTTIME" cmdline="" current=""
     cmdline="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
-    if [[ -n "$pid" ]] && echo "$cmdline" | grep -qE "llama-swap|llama-server|vllm"; then
+    current="$(proc_starttime "$pid" 2>/dev/null || true)"
+    if [[ -n "$recorded" && "$current" != "$recorded" ]]; then
+      echo "NOTE: pid $pid from $PID_FILE is no longer the process billet started (pid reused); leaving it alone"
+    elif [[ -n "$pid" ]] && echo "$cmdline" | grep -qE "llama-swap|llama-server|vllm"; then
       # Servers are started with setsid, so pid is the process-group leader:
       # signalling -pid also stops engine children (llama-server, vLLM workers).
       kill -TERM -- "-${pid}" 2>/dev/null || kill "$pid" 2>/dev/null || true

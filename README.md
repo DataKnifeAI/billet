@@ -36,7 +36,8 @@ Default table (all Apache-2.0):
 | id | tier | engine | VRAM | notes |
 |----|------|--------|------|-------|
 | `qwen3.8-27b` | quality | llama.cpp | ~19 GB | dense 27B, MTP spec-decode, 64k |
-| `qwen4-35b-a3b` | balanced | llama.cpp | ~32 GB | MoE 3B active, 1M ctx, MTP |
+| `qwen4-35b-a3b-iq3` | balanced | llama.cpp | ~20 GB | Qwen4 UD-IQ3_XXS — fits 24 GB cards (balanced tier) |
+| `qwen4-35b-a3b` | balanced | llama.cpp | ~32 GB | Qwen4 UD-IQ4_XS — MoE 3B active, 1M ctx, MTP |
 | `qwen4-35b-a3b-fp8` | balanced | vLLM | ~64 GB | FP8, tensor parallel (2+ GPUs) |
 | `hermes3-8b` | speed | vLLM | ~20 GB | **gated** — Llama 3.1 Community License |
 
