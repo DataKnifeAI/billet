@@ -703,14 +703,16 @@ ids = {str(r.get("id")) for r in rows if isinstance(r, dict)}
 raise SystemExit(0 if ids and all(w in ids for w in wants) else 1)' "$want"
 }
 
-# Process start time in clock ticks since boot (/proc/<pid>/stat field 22; the comm
-# field can hold spaces/parens so strip through ") " first). Proves a recorded pid is
-# still the process billet started — PID reuse must never be signalled.
+# Process start time in clock ticks since boot. proc(5) numbers starttime as field 22
+# (1-based: 1 pid, 2 comm, 3 state, ...); comm can contain spaces/parens, so normalise
+# the "(comm)" field to "(comm)" first, then awk $22 is exactly that field. Proves a
+# recorded pid is still the process billet started — PID reuse must never be signalled.
 proc_starttime() {
-  local pid="$1" rest
+  local pid="$1" stat
   [[ -r "/proc/${pid}/stat" ]] || return 1
-  rest="$(sed 's/^.*) //' "/proc/${pid}/stat" 2>/dev/null)" || return 1
-  printf '%s\n' "$rest" | awk '{print $20}'
+  stat="$(sed -E 's/^([0-9]+) \(.*\) /\1 (comm) /' "/proc/${pid}/stat" 2>/dev/null)" || return 1
+  [[ -n "$stat" ]] || return 1
+  printf '%s\n' "$stat" | awk '{print $22}'
 }
 
 # PID_FILE is "pid starttime" on one line; older single-pid files still parse.
