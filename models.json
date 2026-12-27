@@ -7,7 +7,7 @@
   },
   "tiers": {
     "quality": "qwen3.8-27b",
-    "balanced": "qwen4-35b-a3b",
+    "balanced": "qwen4-35b-a3b-iq3",
     "speed": "hermes3-8b"
   },
   "models": [
@@ -41,6 +41,37 @@
       ]
     },
     {
+      "id": "qwen4-35b-a3b-iq3",
+      "engine": "llamacpp",
+      "tier": "balanced",
+      "license": "Apache-2.0",
+      "permissive": true,
+      "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+      "files": [
+        "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+        "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf"
+      ],
+      "mmproj_file": "mmproj-Qwen4-35B-A3B-BF16.gguf",
+      "ctx": 65536,
+      "max_ctx": 1048576,
+      "vram_gb": 20,
+      "notes": "MoE 35B total / 3B active, 1M context. UD-IQ3_XXS: ~17.2 GB weights + 11.5 GB lazy n-gram table kept on disk via --lazy-mode — the Qwen4 build that stays GPU-resident on a 24 GB card at 64k. 3-bit; prefer qwen4-35b-a3b (UD-IQ4_XS) when >=32 GB VRAM is available.",
+      "args": [
+        "--flash-attn", "on",
+        "--cache-type-k", "q8_0",
+        "--cache-type-v", "q8_0",
+        "--spec-type", "draft-mtp",
+        "--spec-draft-n-max", "2",
+        "--backend-sampling",
+        "--spec-draft-backend-sampling",
+        "--lazy-mode", "on",
+        "--temperature", "1",
+        "--top-k", "20",
+        "--top-p", "0.95",
+        "--min-p", "0.0"
+      ]
+    },
+    {
       "id": "qwen4-35b-a3b",
       "engine": "llamacpp",
       "tier": "balanced",
@@ -55,13 +86,16 @@
       "ctx": 65536,
       "max_ctx": 1048576,
       "vram_gb": 32,
-      "notes": "MoE 35B total / 3B active, 1M context. Needs >=32 GB VRAM at UD-IQ4_XS (2-part GGUF); use a smaller GGUF build on 24 GB.",
+      "notes": "MoE 35B total / 3B active, 1M context. Needs >=32 GB VRAM at UD-IQ4_XS (2-part GGUF); use qwen4-35b-a3b-iq3 on 24 GB.",
       "args": [
         "--flash-attn", "on",
         "--cache-type-k", "q8_0",
         "--cache-type-v", "q8_0",
         "--spec-type", "draft-mtp",
         "--spec-draft-n-max", "2",
+        "--backend-sampling",
+        "--spec-draft-backend-sampling",
+        "--lazy-mode", "on",
         "--temperature", "1",
         "--top-k", "20",
         "--top-p", "0.95",

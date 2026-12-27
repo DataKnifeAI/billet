@@ -322,7 +322,8 @@ argument). `billet version` prints the `VERSION` file when present, otherwise
 | id | tier | engine | VRAM | License | Notes |
 |----|------|--------|------|---------|-------|
 | **`qwen3.8-27b`** (default) | quality | llama.cpp | ~19 GB | Apache-2.0 | Dense 27B, MTP spec-decode, 64k |
-| `qwen4-35b-a3b` | balanced | llama.cpp | ~32 GB | Apache-2.0 | MoE 3B active, 1M ctx, MTP |
+| **`qwen4-35b-a3b-iq3`** (balanced) | balanced | llama.cpp | ~20 GB | Apache-2.0 | Qwen4 UD-IQ3_XXS + lazy n-gram table; fits 24 GB cards at 64k |
+| `qwen4-35b-a3b` | balanced | llama.cpp | ~32 GB | Apache-2.0 | Qwen4 UD-IQ4_XS — MoE 3B active, 1M ctx, MTP |
 | `qwen4-35b-a3b-fp8` | balanced | vLLM | ~64 GB | Apache-2.0 | FP8, tensor parallel (2+ GPUs) |
 | `hermes3-8b` | speed | vLLM | ~20 GB | Llama-3.1-Community (**gated**) | Legacy default; needs `--allow-license` |
 

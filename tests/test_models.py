@@ -54,8 +54,23 @@ class TableTests(unittest.TestCase):
         rows = models.select_models(self.table, fits_gb=24.0)
         ids = [r["id"] for r in rows]
         self.assertIn("qwen3.8-27b", ids)
+        self.assertIn("qwen4-35b-a3b-iq3", ids)  # 20 GB: Qwen4 build for 24 GB cards
         self.assertNotIn("qwen4-35b-a3b", ids)  # 32 GB
         self.assertNotIn("qwen4-35b-a3b-fp8", ids)  # 64 GB
+
+    def test_balanced_tier_uses_the_24gb_qwen4_row(self):
+        rows = models.select_models(self.table, tier="balanced")
+        self.assertEqual([r["id"] for r in rows], ["qwen4-35b-a3b-iq3"])
+        sizes = [r["vram_gb"] for r in rows]
+        self.assertTrue(all(s <= 24 for s in sizes), sizes)
+
+    def test_qwen4_llamacpp_rows_carry_mtp_sampling_and_lazy_mode(self):
+        for mid in ("qwen4-35b-a3b-iq3", "qwen4-35b-a3b"):
+            row = models.row_by_id(self.table, mid)
+            args = row["args"]
+            self.assertIn("--backend-sampling", args, mid)
+            self.assertIn("--spec-draft-backend-sampling", args, mid)
+            self.assertIn("--lazy-mode", args, mid)
 
     def test_fits_gb_explicit_model_bypasses_filter(self):
         rows = models.select_models(self.table, models=["qwen4-35b-a3b"], fits_gb=24.0)
@@ -185,10 +200,15 @@ class RecommendTests(unittest.TestCase):
     def setUpClass(cls):
         cls.table = models.load_table(str(ROOT / "models.json"))
 
-    def test_24gb_picks_quality_27b(self):
+    def test_24gb_picks_qwen4_iq3_largest_fit(self):
+        # Largest fitting row wins (20 GB Qwen4 UD-IQ3_XXS over the 19 GB 27B).
         pick = models.recommend(self.table, 22.0)
         self.assertIsNotNone(pick)
-        self.assertEqual(pick["id"], "qwen3.8-27b")
+        self.assertEqual(pick["id"], "qwen4-35b-a3b-iq3")
+
+    def test_24gb_quality_tier_is_the_dense_27b(self):
+        rows = models.select_models(self.table, tier="quality")
+        self.assertEqual([r["id"] for r in rows], ["qwen3.8-27b"])
 
     def test_40gb_picks_balanced_qwen4(self):
         pick = models.recommend(self.table, 40.0)
@@ -217,7 +237,7 @@ class CliTests(unittest.TestCase):
 
     def test_select_fits(self):
         r = self.run_cli("--table", str(ROOT / "models.json"), "select", "--fits-gb", "24")
-        self.assertEqual(r.stdout.strip(), "qwen3.8-27b")
+        self.assertEqual(r.stdout.strip(), "qwen3.8-27b,qwen4-35b-a3b-iq3")
 
     def test_render_swap_cli_skips_missing_gguf_unless_explicit(self):
         with tempfile.TemporaryDirectory() as td:
