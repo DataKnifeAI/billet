@@ -54,7 +54,7 @@
       "mmproj_file": "mmproj-Qwen4-35B-A3B-BF16.gguf",
       "ctx": 131072,
       "max_ctx": 1048576,
-      "vram_gb": 21,
+      "vram_gb": 20,
       "notes": "MoE 35B total / 3B active, 1M context. UD-IQ3_XXS: ~17.2 GB weights + 11.5 GB lazy n-gram table kept on disk via --lazy-mode — the Qwen4 build that stays GPU-resident on a 24 GB card at 128k (hybrid attention: KV is ~0.66 GiB at 64k q8_0, ~1.33 GiB at 128k). 3-bit; prefer qwen4-35b-a3b (UD-IQ4_XS) when >=32 GB VRAM is available.",
       "args": [
         "--flash-attn", "on",
