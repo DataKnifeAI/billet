@@ -30,6 +30,8 @@ Commands:
   start       Start the local router (llama-swap) serving model rows
   stop        Stop the router and its engines — free GPU VRAM
   pause       Alias for stop
+  unload      Unload the resident model (router stays up; frees VRAM)
+  gpu         Show GPU VRAM use by process and the best fitting model row
   configure   Point Hermes at the router (uses hermes config set)
   status      Router /v1/models status
   doctor      GPU, engines, router, model table, Hermes wiring
@@ -738,6 +740,7 @@ start_usage() {
   cat <<EOF
 Usage: billet start [-b|--background] [-l|--lan] [--no-firewall]
                    [--model ID[,ID]] [--tier quality|balanced|speed]
+                   [--ttl SECONDS|--keep-loaded]
                    [--direct] [--allow-license] [--force]
 
   (default)   Start the llama-swap router on 127.0.0.1:${PORT} serving every
@@ -747,6 +750,8 @@ Usage: billet start [-b|--background] [-l|--lan] [--no-firewall]
   -b, --background   Detach; logs to \$BILLET_LOG (default: $LOG_FILE)
   --model ID  Serve only these model ids (comma-separated, repeatable)
   --tier T    Serve the model(s) for tier T instead (see: billet models)
+  --ttl S     Override the idle-unload TTL for every row (seconds; 0 = never unload)
+  --keep-loaded  Same as --ttl 0: keep the model in VRAM while the router runs
   --direct    Skip the router: run one engine directly on :${PORT} (still uses the API key)
   --allow-license  Allow non-permissive rows (e.g. Llama 3.1 Community)
   --force     Start even when another GPU process or Hermes runtime is present
@@ -1098,12 +1103,16 @@ cmd_start() {
   local bind_host="127.0.0.1"
   local skip_firewall=0
   local direct=0 force=0 allow_license=0
-  local model_sel="" tier_sel=""
+  local model_sel="" tier_sel="" ttl_override=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -b|--background) background=1; shift ;;
       -l|--lan) bind_host="0.0.0.0"; shift ;;
       --no-firewall) skip_firewall=1; shift ;;
+      --ttl)
+        [[ $# -ge 2 ]] || { echo "ERROR: --ttl requires an argument"; exit 1; }
+        ttl_override="$2"; shift 2 ;;
+      --keep-loaded) ttl_override="0"; shift ;;
       --model)
         [[ $# -ge 2 ]] || { echo "ERROR: --model requires an argument"; exit 1; }
         model_sel="${model_sel:+$model_sel,}$2"; shift 2 ;;
@@ -1118,6 +1127,10 @@ cmd_start() {
     esac
   done
   [[ "$skip_firewall" -eq 0 ]] || export BILLET_FIREWALL=skip
+  if [[ -n "$ttl_override" ]] && ! [[ "$ttl_override" =~ ^[0-9]+$ ]]; then
+    echo "ERROR: --ttl requires a non-negative integer (seconds; 0 = never unload)"
+    return 1
+  fi
   maybe_notify_update_available || true
 
   # recommended.env exports these; pass them through when no flag was given.
@@ -1241,9 +1254,11 @@ cmd_start() {
   fi
 
   # ── router mode (default): llama-swap front door on :PORT ──────────────
+  local -a ttl_args=()
+  [[ -n "$ttl_override" ]] && ttl_args+=(--ttl "$ttl_override")
   if ! models_cli render-swap --out "$ROUTER_CONFIG" --api-key "$key" \
       "${sel_args[@]}" "${fit_args[@]}" "${eng_args[@]}" "${search_args[@]}" \
-      --gpu-util "$GPU_UTIL" >/dev/null; then
+      "${ttl_args[@]}" --gpu-util "$GPU_UTIL" >/dev/null; then
     return 1
   fi
 
@@ -1454,6 +1469,94 @@ cmd_doctor() {
   firewall_status_line || true
 }
 
+cmd_gpu() {
+  if ! nvidia_smi_ok; then
+    echo "ERROR: nvidia-smi not found or not working — no NVIDIA GPU to inspect" >&2
+    return 1
+  fi
+  local total used free apps_sum other
+  total="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d '[:space:]')"
+  used="$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d '[:space:]')"
+  free="$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d '[:space:]')"
+  if [[ -z "$total" || -z "$used" || -z "$free" ]]; then
+    echo "ERROR: could not read GPU memory from nvidia-smi" >&2
+    return 1
+  fi
+  apps_sum="$(nvidia-smi --query-compute-apps=used_gpu_memory --format=csv,noheader,nounits 2>/dev/null | awk '{s += $1} END {print s + 0}')"
+  other=$(( used - apps_sum ))
+  [[ "$other" -lt 0 ]] && other=0
+  echo "GPU VRAM: ${used} / ${total} MiB used, ${free} MiB free"
+  echo "Top compute processes:"
+  local pid mem name found=0
+  while IFS=, read -r pid mem; do
+    pid="${pid//[[:space:]]/}"
+    mem="${mem//[[:space:]]/}"
+    [[ -n "$pid" && -n "$mem" ]] || continue
+    name="$(cat "/proc/${pid}/comm" 2>/dev/null || echo "?")"
+    printf "%6s MiB  pid %-7s %s\n" "$mem" "$pid" "$name"
+    found=1
+  done < <(nvidia-smi --query-compute-apps=pid,used_gpu_memory --format=csv,noheader,nounits 2>/dev/null \
+    | awk -F', *' '$2+0 > 0 { printf "%s,%d\n", $1, $2 }' | sort -t, -k2,2 -rn | head -12)
+  [[ "$found" -eq 1 ]] || echo "  (none)"
+  echo "Other (graphics/compositor/driver): ~${other} MiB"
+  if router_ready; then
+    echo "Router: running at $(router_local_base)"
+  else
+    echo "Router: stopped (start: billet start -b --lan)"
+  fi
+  local free_gb fit
+  free_gb="$(python3 -c "print(f'{$free / 1024:.2f}')")"
+  if fit="$(models_cli recommend --free-gb "$free_gb" 2>/dev/null)"; then
+    echo "Best permissive fit at ${free_gb} GiB free: ${fit}"
+  else
+    echo "No permissive model row fits ${free_gb} GiB free"
+  fi
+}
+
+cmd_unload() {
+  local model="${1:-}"
+  case "$model" in
+    -h|--help)
+      cat <<EOF
+Usage: billet unload [MODEL_ID]
+
+  Ask the running router to unload the resident model immediately and free the
+  GPU VRAM. The router stays up; the next request reloads the model. Pass a
+  MODEL_ID to unload only that model (default: all).
+EOF
+      return 0
+      ;;
+  esac
+  if ! router_ready; then
+    echo "Router is not running on $(router_local_base) — nothing to unload."
+    return 0
+  fi
+  local key url code tmp resp
+  key="$(api_key)"
+  if [[ -n "${model}" ]]; then
+    url="http://127.0.0.1:${PORT}/api/models/unload/${model}"
+  else
+    url="http://127.0.0.1:${PORT}/api/models/unload"
+  fi
+  tmp="$(mktemp)"
+  code="$(curl -sS -o "$tmp" -w '%{http_code}' --max-time 15 -X POST \
+    -H "Authorization: Bearer ${key}" "$url" 2>/dev/null || true)"
+  resp="$(cat "$tmp" 2>/dev/null || true)"
+  rm -f "$tmp"
+  case "$code" in
+    2*)
+      echo "Unloaded${model:+ $model} (HTTP ${code})."
+      [[ -n "$resp" ]] && echo "$resp"
+      nvidia-smi --query-gpu=memory.used,memory.free --format=csv,noheader 2>/dev/null || true
+      return 0
+      ;;
+    *)
+      echo "ERROR: router unload failed (HTTP ${code:-none}): ${resp:-no response}" >&2
+      return 1
+      ;;
+  esac
+}
+
 cmd_urls() {
   echo "local: $(router_local_base)"
   if router_lan_bound; then
@@ -1646,6 +1749,8 @@ main() {
         *) cmd_firewall "$@" ;;
       esac
       ;;
+    gpu) shift; cmd_gpu ;;
+    unload) shift; cmd_unload "$@" ;;
     status) cmd_status ;;
     version|--version) cmd_version ;;
     help|-h|--help) usage ;;
