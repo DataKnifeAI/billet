@@ -291,6 +291,7 @@ def render_llama_swap(
     commands: list[tuple[dict, str]],
     *,
     api_key: str,
+    ttl_override: int | None = None,
 ) -> str:
     router = table.get("router") or {}
     ttl_default = int(router.get("ttl_seconds", 900))
@@ -307,7 +308,8 @@ def render_llama_swap(
         lines.append(f'  "{row["id"]}":')
         lines.append("    cmd: |")
         lines.append("      " + cmd)
-        lines.append(f"    ttl: {int(row.get('ttl', ttl_default))}")
+        ttl = int(ttl_override) if ttl_override is not None else int(row.get("ttl", ttl_default))
+        lines.append(f"    ttl: {ttl}")
     return "\n".join(lines) + "\n"
 
 
@@ -385,6 +387,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--vllm", default=None)
     p.add_argument("--search-dir", action="append", default=[])
     p.add_argument("--gpu-util", default="0.75")
+    p.add_argument("--ttl", type=int, default=None,
+                   help="override idle unload seconds for all rows (0 = never unload)")
 
     p = sub.add_parser("recommend", help="pick the best fitting row for free VRAM")
     p.add_argument("--free-gb", type=float, required=True)
@@ -452,7 +456,7 @@ def main(argv: list[str] | None = None) -> int:
         out = _expand(args.out)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(
-            render_llama_swap(table, commands, api_key=args.api_key),
+            render_llama_swap(table, commands, api_key=args.api_key, ttl_override=args.ttl),
             encoding="utf-8",
         )
         print(out)

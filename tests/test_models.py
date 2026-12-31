@@ -264,5 +264,28 @@ class CliTests(unittest.TestCase):
             self.assertNotEqual(r2.returncode, 0)
 
 
+class RenderTtlTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.table = models.load_table(str(ROOT / "models.json"))
+
+    def test_qwen4_iq3_row_ctx_is_128k(self):
+        row = models.row_by_id(self.table, "qwen4-35b-a3b-iq3")
+        self.assertEqual(row["ctx"], 131072)
+
+    def test_render_llama_swap_ttl_override(self):
+        row = models.row_by_id(self.table, "qwen3.8-27b")
+        default_yaml = models.render_llama_swap(self.table, [(row, "cmd")], api_key="k")
+        self.assertIn("    ttl: 900", default_yaml)
+        keep_yaml = models.render_llama_swap(
+            self.table, [(row, "cmd")], api_key="k", ttl_override=0
+        )
+        self.assertIn("    ttl: 0", keep_yaml)
+        long_yaml = models.render_llama_swap(
+            self.table, [(row, "cmd")], api_key="k", ttl_override=14400
+        )
+        self.assertIn("    ttl: 14400", long_yaml)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -111,8 +111,11 @@ Local build: `bash scripts/build_release.sh v1.2.3` → `dist/`.
 | `billet start -b` | Start llama-swap router on `127.0.0.1:18440` |
 | `billet start --lan` | Expose the router on LAN (API key required) |
 | `billet start --tier T` / `--model ID` | Serve one tier / model ids only |
+| `billet start --ttl S` / `--keep-loaded` | Override idle-unload TTL seconds (0 = never unload) |
 | `billet start --direct` | Skip router: one engine on `:18440` |
 | `billet stop` / `pause` | Stop router + engines — free GPU VRAM |
+| `billet unload [model]` | Unload the resident model (router stays up; frees VRAM) |
+| `billet gpu` | Show GPU VRAM by process + best fitting model row |
 | `billet configure` | Point Hermes at the router via `hermes config set` |
 | `billet configure --url URL` | Point Hermes at a remote router |
 | `billet status` | Router `/v1/models` status |
